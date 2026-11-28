@@ -18,7 +18,7 @@ export default {
       * Run an action on a track (play/pause/stop/skip)
       */
     runAction: function (action, trackNo = 0) {
-      bus.$emit('track-action', { action: action, trackNo: trackNo })
+      bus.$emit('track-action', { action, trackNo })
     }
   }
 }

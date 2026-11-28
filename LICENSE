@@ -19,3 +19,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Note on released builds: the Platinum-MD source code above is MIT licensed,
+but the app includes GPL-2.0 libraries (netmd-js, himd-js, node-mass-storage,
+nufatfs), so released builds as a whole are distributed under the GNU General
+Public License v2 (licenses/GPL-2.0.txt). The bundled ffmpeg is an LGPL-2.1
+build (scripts/build-ffmpeg.sh); each third-party component keeps its own
+licence. Source: https://github.com/gavinbenda/platinum-md

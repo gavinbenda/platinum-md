@@ -68,12 +68,13 @@ Run the following: `sudo nano /etc/udev/rules.d/50-device.rules` and add the fol
 
 ## Features
 
-* Supports transfer of any common audio format directly to a compatible NetMD recorder.
-* Full quality SP recording (Sonic Stage uses an inferior 132Kbps (LP2) "SP Compatible" mode)
-* Convert and transfer audio as LP2/LP4
-* Erase/Move/Rename disc or tracks.
-* Transer from MD to PC with an MZ-RH1
-* Ability to read HiMD discs, and transfer MP3 files in HiMD mode (does not support other formats yet).
+* Transfer any common audio format to a NetMD recorder, in full quality SP or as LP2/LP4.
+* LP2/LP4 with the bundled [kai-h/atrac-encoder](https://github.com/kai-h/atrac-encoder) (default) or atracdenc, both run locally. Gapless LP2/LP4 for albums.
+* Sources: folders and files, audio CDs (with MusicBrainz lookup) and Plex.
+* Rename, move, group and delete tracks; rename or erase the disc; import and export track lists.
+* Download from the MZ-RH1 and Hi-MD recorders as FLAC, WAV, MP3 or the original ATRAC.
+* Hi-MD: transfer MP3, and LP2/LP4/PCM over Direct USB.
+* Experimental: faster SP transfers and downloads from other Sony portables (service mode), WLED lights.
 
 
 ## Release Notes
@@ -118,3 +119,11 @@ Massive thanks to all of the open source community who have contributed features
 I do this as a personal project, and a few people have expressed interested in donating to keep the project going, this will simply go back into buying test hardware and/or possibly coffee.
 
 [![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=XVS44CZYFPCJJ)
+
+## Encoder integration checks
+
+Run `npm test` for the encoder and transfer regression tests, `npm run lint`,
+and `npm run test:encoder:electron` for an Electron IPC smoke test (no device needed).
+The old `npm run unit` Karma suite still contains a boilerplate welcome-page test
+and needs migration to the current Webpack/Electron stack; it is not the default test command.
+See [encoder provenance and update instructions](resources/atrac-encoder/README.md).

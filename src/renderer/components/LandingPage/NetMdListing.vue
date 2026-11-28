@@ -1,6 +1,7 @@
 <template>
-  <div>
+  <section class="bg-[#04060c]/[0.78] border border-red-500/10 flex flex-col relative overflow-hidden backdrop-blur-md group">
 
+    <!-- Modals (kept as Bootstrap) -->
     <b-modal @ok="renameTrack" ref="rename-track" title="Rename Track">
       <b-form-input v-model="renameTrackName" placeholder="Track Name"></b-form-input>
     </b-modal>
@@ -9,192 +10,430 @@
       <b-form-input v-model="info.title" placeholder="Disc Name"></b-form-input>
     </b-modal>
 
+    <b-modal @ok="confirmGroupName" @shown="$refs.groupNameInput && $refs.groupNameInput.focus()" ref="group-name" :title="groupDraft && groupDraft.index !== undefined ? 'Rename group' : 'Group tracks'" ok-title="Save" cancel-title="Cancel">
+      <b-form-input ref="groupNameInput" v-model="groupNameDraft" placeholder="Group name" @keydown.enter.native="$refs['group-name'].hide('ok')"></b-form-input>
+    </b-modal>
+
     <b-modal @ok="moveTrack" ref="move-track" title="Move Track">
       <b-form-input v-model="newTrackPosition" placeholder="Move to position (number):"></b-form-input>
     </b-modal>
 
-    <b-overlay :show="showOverlay" rounded="md" class="full-height">
-      <b-container class="toolbar py-2 sticky-top">
-        <b-row align-v="center">
-          <b-col cols="1">
-            <b-button variant="outline-light" @click="readNetMd" :disabled="isBusy"><font-awesome-icon icon="sync-alt"></font-awesome-icon></b-button>
-          </b-col>
-          <b-col>
-            <span v-if="info.device === ''">No Device Detected</span> <span v-else><b>{{ tracks.length }}</b> tracks on <i>{{ info.device }}</i></span><br />
-            <b-button variant="link" class="p-0 m-0" @click="showRenameDiscModal"><b-badge class="text-uppercase" variant="primary" v-if="info.title !== ''">{{ info.title }} <font-awesome-icon icon="edit"></font-awesome-icon></b-badge></b-button>
-            <b-badge class="text-uppercase" v-if="info.title !== ''">{{ info.availableTime }} Available</b-badge>
-          </b-col>
-          <b-col class="text-right" cols="auto">
-            <b-button variant="success" @click="downloadTracks" v-show=download :disabled="isBusy"><font-awesome-icon icon="angle-double-left"></font-awesome-icon> Transfer</b-button>
-            <b-button v-if="mode === 'md'" variant="danger" @click="deleteSelectedTracks" :disabled="isBusy"><font-awesome-icon icon="times"></font-awesome-icon></b-button>
-            <b-dropdown v-if="mode === 'md'" class="danger my-0 py-0">
-                <b-dropdown-item>
-                  <b-button variant="danger" @click="eraseDisc" :disabled="isBusy" block>Erase Disc <font-awesome-icon icon="times"></font-awesome-icon></b-button>
-                </b-dropdown-item>
-            </b-dropdown>
-          </b-col>
-        </b-row>
-      </b-container>
+    <track-list-modal ref="tracklist" :info="info" :tracks="tracks" :groups="groups" :default-dir="downloadDir"
+                      :apply-titles="applyTitles" :get-file-titles="getFileTitles"></track-list-modal>
 
-      <b-table
-        selectable
-        striped
-        select-mode="range"
-        selectedVariant="success"
-        :items="tracks"
-        :fields="fields"
-        @row-selected="rowSelected"
-        responsive="sm"
-      >
-        <div slot="table-busy" class="text-center text-danger my-2">
-          <b-spinner class="align-middle"></b-spinner>
-          <strong>Loading...</strong>
+    <!-- Overlay states -->
+    <div v-if="showOverlay" class="absolute inset-0 z-20 flex items-center justify-center bg-[#04060c]/80">
+      <div class="flex flex-col items-center text-center px-6">
+        <!-- Package error -->
+        <div v-if="packageError">
+          <i class="fas fa-exclamation-triangle text-4xl text-amber-400 mb-4"></i>
+          <p class="text-sm text-slate-300 font-bold mb-1">Installation Not Complete</p>
+          <p class="text-[11px] text-slate-500 mb-4">Further dependencies are required.</p>
+          <button @click="showHelp" class="px-4 py-2 text-[10px] tracking-wider rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/30 transition-colors">
+            <i class="fas fa-sync-alt mr-1"></i> RUN TROUBLESHOOTER
+          </button>
         </div>
 
-        <template v-slot:cell(no)="data">
-          <h5 class="mb-0"><b-badge>{{ data.item.no + 1 }}</b-badge></h5>
-        </template>
-
-        <template v-slot:cell(name)="data">
-          {{ data.item.name }}
-        </template>
-
-        <template v-slot:cell(time)="data">
-          <i>{{ data.item.time }}</i>
-        </template>
-
-        <template v-slot:cell(name)="data">
-          <span v-if="data.item.name == ' '">Untitled</span><span v-else>{{ data.item.name }}</span>
-          <a v-if="mode === 'md'" @click="showRenameModal(data.item.no, data.item.name)" title="Edit Track"><font-awesome-icon icon="edit"></font-awesome-icon></a>
-          <a v-if="mode === 'md'" @click="showMoveTrackModal(data.item.no)" title="Move Track"><font-awesome-icon icon="random"></font-awesome-icon></a>
-          <a v-if="mode === 'md'" @click="runAction('play', data.item.no)" title="Play Track"><font-awesome-icon icon="play"></font-awesome-icon></a>
-        </template>
-
-        <template v-slot:cell(formatted)="data">
-          <div class="text-right" v-if="!isBusy">
-            <b-badge variant="primary" class="text-uppercase">{{ data.item.format }}</b-badge> <b-badge variant="secondary" class="text-uppercase">{{ data.item.bitrate }}</b-badge>
-            <span v-if="data.item.format == 'TrPROT'"><font-awesome-icon icon="lock"></font-awesome-icon></span><span v-else><font-awesome-icon icon="lock-open"></font-awesome-icon></span>
+        <div v-else class="max-w-sm">
+          <!-- Opening the recorder and reading the disc -->
+          <div v-if="status === 'connecting'">
+            <img src="~@/assets/minidisc-large.png" alt="" class="w-32 h-32 mx-auto mb-4 object-contain animate-pulse drop-shadow-[0_0_14px_rgba(34,211,238,0.45)]">
+            <p class="text-sm text-slate-300 mb-1">Connecting to {{ recorderName || 'the recorder' }}…</p>
+            <div class="flex gap-[2px] h-1 w-32 mx-auto mt-3 mb-6">
+              <div v-for="i in 8" :key="'load-' + i" class="flex-1 rounded-full bg-cyan-400/30 animate-shimmer" :style="{ animationDelay: (i * 0.15) + 's' }"></div>
+            </div>
           </div>
-        </template>
 
-      </b-table>
-
-      <template v-slot:overlay>
-        <div class="text-center">
-          <div v-if="packageError">
-            <font-awesome-icon icon="exclamation-triangle" size="5x" class="icon-warning"></font-awesome-icon>
-            <p id="cancel-label" class="mt-2"><b>Installation Not Complete</b><br />Further dependancies are required.</p>
-            <b-button variant="primary" @click="showHelp" class="mb-2">Run Troubleshooter <font-awesome-icon icon="sync-alt"></font-awesome-icon></b-button>
+          <!-- Reading the disc failed -->
+          <div v-else-if="status === 'error'">
+            <i class="fas fa-exclamation-triangle text-3xl text-amber-400 mb-4"></i>
+            <p class="text-sm text-slate-300 font-bold mb-1">Couldn't read the disc in {{ recorderName || 'the recorder' }}</p>
+            <p class="text-[11px] text-slate-500 mb-4 break-words">{{ device.state.error }}</p>
           </div>
+
+          <!-- An operation ran past its time limit -->
+          <div v-else-if="status === 'unresponsive'">
+            <i class="fas fa-plug text-3xl text-amber-400 mb-4"></i>
+            <p class="text-sm text-slate-300 font-bold mb-1">{{ recorderName || 'The recorder' }} isn't responding</p>
+            <p class="text-[11px] text-slate-500 mb-1 break-words">{{ device.state.error }}</p>
+            <p class="text-[11px] text-slate-400 mb-4">Unplug it and plug it back in (or switch it off and on). It connects again by itself.</p>
+          </div>
+
+          <!-- The other kind of recorder for this mode -->
+          <div v-else-if="status === 'wrong-mode' && mode === 'md'">
+            <p class="text-sm text-slate-300 font-bold mb-1">Hi-MD recorder connected</p>
+            <p class="text-[11px] text-slate-500 mb-4">{{ recorderName }} is in Hi-MD mode. Choose Hi-MD in Settings to use it, or format the disc as MD on the recorder.</p>
+          </div>
+          <div v-else-if="status === 'wrong-mode'">
+            <p class="text-sm text-slate-300 font-bold mb-1">NetMD recorder connected</p>
+            <p class="text-[11px] text-slate-500 mb-4">{{ recorderName }} is a NetMD recorder. Choose MD in Settings to use it.</p>
+          </div>
+
+          <!-- Nothing plugged in -->
           <div v-else>
-            <div v-if="(communicating && deviceMode == 'himd' && mode == 'himd') || (communicating && deviceMode == 'md' && mode == 'md')">
-              <b-spinner varient="success" label="Spinner" variant="success"></b-spinner>
-              <span v-if="deviceName"><p id="cancel-label" class="mt-2">Negotiating with {{ deviceName }}...</p></span><span v-else="deviceName"><p id="cancel-label" class="mt-2">Negotiating with device...</p></span>
-            </div>
-            <div v-if="communicating == false && mode == 'md'">
-              <font-awesome-icon icon="headphones" size="5x"></font-awesome-icon>
-              <p id="cancel-label" class="mt-2"><b>NetMD device not detected.</b><br />Please connect/reconnect device to continue.</p>
-            </div>
-            <div v-if="communicating == false && mode == 'himd'">
-            <font-awesome-icon icon="headphones" size="5x"></font-awesome-icon>
-              <p id="cancel-label" class="mt-2"><b>HiMD Device not detected, or cannot open path: {{ himdPath }} </b><br />Please connect/reconnect device to continue.</p>
-            </div>
-            <div v-if="deviceMode == 'himd' && mode == 'md'">
-              <p id="cancel-label" class="mt-2"><b>HiMD device detected</b></p>
-              <p id="cancel-label" class="mt-2">To use netmd, change device mode to MD/reformat disc to MD. </p>
-              <p id="cancel-label" class="mt-2">To use HiMD, select 'Hi-MD' mode in platinum-md Settings menu.</p>
-              <p id="cancel-label" class="mt-2">Sometimes this can appear if swapping between MD/HiMD discs without unplugging/replugging device - if you belive this to be incorrect, try unplugging/replugging</p>
-            </div>
-            <div v-if="deviceMode == 'md' && mode == 'himd'">
-              <p id="cancel-label" class="mt-2"><b>NetMD device detected</b></p>
-              <p id="cancel-label" class="mt-2">To use NetMD, select 'MD' mode in platinum-md Settings menu.</p>
-              <p id="cancel-label" class="mt-2">Sometimes this can appear if swapping between MD/HiMD discs without unplugging/replugging device - if you belive this to be incorrect, try unplugging/replugging</p>
-            </div>
-            <b-button
-              ref="cancel"
-              variant="outline-success"
-              size="md"
-              aria-describedby="cancel-label"
-              @click="readNetMd"
-            >
-              Retry <font-awesome-icon icon="sync-alt"></font-awesome-icon>
-            </b-button>
+            <img src="~@/assets/player-rh1.webp" alt="" class="block mx-auto mb-5 w-60 object-contain opacity-80 drop-shadow-[0_0_10px_rgba(34,211,238,0.35)]">
+            <p class="text-sm text-slate-300 font-bold mb-1">{{ mode === 'himd' ? 'No Hi-MD recorder connected' : 'No NetMD recorder connected' }}</p>
+            <p class="text-[11px] text-slate-500 mb-4">Plug one in and it connects by itself.</p>
           </div>
+
+          <button v-if="status !== 'connecting'" @click="rescan"
+                  class="px-4 py-2 text-[10px] tracking-wider rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition-colors">
+            <i class="fas fa-sync-alt mr-1"></i> {{ status === 'absent' ? 'CHECK AGAIN' : 'TRY AGAIN' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Device header: same structure and height as the file panel's header -->
+    <div class="h-[88px] shrink-0 px-4 flex items-center justify-between gap-4 border-b border-red-500/15 bg-black/40 relative z-30">
+      <div class="flex gap-4 items-center min-w-0">
+        <div class="flex flex-col min-w-0">
+          <input v-if="isEditingDisc" v-model="info.title" @blur="finishDiscEdit" @keyup.enter="finishDiscEdit"
+                 class="bg-black border border-red-500 text-white text-sm font-bold px-2 py-0.5 outline-none w-64">
+          <h2 v-else @click="startDiscEdit" :title="!info.device ? '' : info.writeProtected && !noDisc ? 'Locked: the disc\'s record-protect tab is set. Take it out, slide the tab across, and put it back in.' : 'Rename disc'"
+              class="m-0 text-sm font-bold text-white leading-tight truncate max-w-[300px] flex items-center gap-2"
+              :class="{ 'cursor-pointer hover:text-red-300': info.device }">
+            {{ info.device && !noDisc ? (info.title || 'Untitled disc') : 'No disc' }}
+            <i v-if="info.writeProtected && !noDisc" class="fas fa-lock text-[9px] text-amber-400"></i>
+            <i v-else-if="info.device" class="fas fa-pencil-alt text-[9px] text-red-800"></i>
+          </h2>
+          <p class="m-0 mt-1 text-[11px] truncate" :class="selected.length ? 'text-red-300' : 'text-slate-400'">{{ discSubtitle }}</p>
+        </div>
+      </div>
+
+      <div class="flex gap-3 items-center shrink-0">
+        <button @click="rescan" :disabled="isBusy" title="Read the disc again"
+                class="relative h-9 w-12 flex items-center justify-center group overflow-hidden skew-x-[-12deg] bg-white/5 border border-white/20 hover:bg-white/10 text-white transition-all disabled:opacity-30">
+          <div class="skew-x-[12deg] flex items-center justify-center leading-none">
+            <i class="fas fa-sync-alt" :class="{ 'animate-spin': isBusy }"></i>
+          </div>
+        </button>
+        <button @click="eraseDisc" :disabled="isBusy || !info.device || (tracks.length === 0 && !info.title)"
+                title="Erase disc" aria-label="Erase disc"
+                class="relative h-9 w-12 flex items-center justify-center group/btn overflow-hidden skew-x-[-12deg] bg-red-950/30 border border-red-500/40 text-red-400 enabled:hover:bg-red-500 enabled:hover:border-white enabled:hover:text-black transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+          <div class="skew-x-[12deg] flex items-center justify-center leading-none"><i class="fas fa-trash-alt"></i></div>
+        </button>
+        <!-- Disc actions menu -->
+        <div class="relative flex items-center" v-click-outside="closeMenu">
+          <button @click="menuOpen = !menuOpen" title="Disc options"
+                  class="h-9 w-10 flex items-center justify-center skew-x-[-12deg] border transition-colors"
+                  :class="menuOpen ? 'border-red-400 bg-red-500/20 text-white' : 'border-red-500/30 bg-red-950/30 text-red-400 hover:border-red-400 hover:text-red-200'">
+            <div class="skew-x-[12deg] flex items-center justify-center leading-none"><i class="fas fa-cog"></i></div>
+          </button>
+          <div v-if="menuOpen" class="absolute right-0 top-full mt-2 w-56 z-50 bg-[#0b0d16] border border-red-500/30 shadow-[0_12px_30px_rgba(0,0,0,0.6)] py-1">
+            <button v-for="item in menuItems" :key="item.label" @click="runMenu(item)" :disabled="item.disabled"
+                    class="w-full flex items-center gap-3 px-4 py-2 text-left text-[10px] font-black tracking-wider uppercase transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                    :class="item.danger ? 'text-red-400 enabled:hover:bg-red-500 enabled:hover:text-black' : 'text-slate-300 enabled:hover:bg-red-500/15 enabled:hover:text-white'">
+              <i class="fas w-3 text-center" :class="item.icon"></i>{{ item.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Column header row, mirroring the file panel's table header -->
+    <div class="h-[50px] shrink-0 box-border flex items-center bg-[#120a12] border-b border-red-500/10 text-[11px] text-red-800 font-black uppercase tracking-widest relative z-20">
+      <span class="w-14 shrink-0 text-center">No</span>
+      <span class="flex-1 px-4">Title</span>
+      <span class="min-w-[31px] shrink-0 px-4 box-content text-right">Time</span>
+      <span class="w-[130px] shrink-0 text-center">Mode</span>
+    </div>
+
+    <!-- Track listing -->
+    <div class="flex-1 overflow-auto custom-scrollbar relative z-10">
+      <!-- One list for grouped and plain discs. Rows match the file panel's
+           exactly (57px, same column widths) so the two sides line up. -->
+      <template v-for="row in displayRows">
+        <div v-if="row.kind === 'group'" :key="row.key" @click="row.name && canTarget ? toggleTarget(row.name) : toggleGroup(row.gIdx)" role="button"
+             @dragover="groupDragOver(row, $event)" @drop="trackDrop($event)"
+             :title="row.name && canTarget ? (transferTarget === row.name ? 'Click to stop transferring into this group' : 'Click to transfer new tracks into this group') : ''"
+             class="group/grp relative w-full h-[57px] box-border flex items-center border-b text-left transition-colors cursor-pointer"
+             :class="[transferTarget === row.name && row.name ? 'border-red-400/60 bg-red-500/[0.14] shadow-[inset_3px_0_0_#ef4444]' : 'border-red-500/10 bg-red-500/[0.03] hover:bg-red-500/[0.07]', dropAt && dropAt.kind === 'group' && dropAt.gIdx === row.gIdx ? 'outline outline-2 outline-red-500 -outline-offset-2' : '']">
+          <span class="w-14 shrink-0 flex justify-center" @click.stop="toggleGroup(row.gIdx)" title="Show or hide the tracks">
+            <i class="fas text-[10px]" :class="isGroupExpanded(row.gIdx) ? 'fa-chevron-down text-red-500' : 'fa-chevron-right text-slate-600'"></i>
+          </span>
+          <span class="flex-1 px-4 text-[10px] font-black uppercase tracking-widest truncate" :class="isGroupExpanded(row.gIdx) ? 'text-white' : 'text-slate-500'">
+            <i class="fas fa-folder mr-2" :class="isGroupExpanded(row.gIdx) ? 'text-red-500' : 'text-slate-600'"></i>{{ row.name || 'Ungrouped' }}
+            <span v-if="transferTarget === row.name && row.name" class="ml-3 px-1.5 py-0.5 text-[8px] tracking-wider bg-red-500 text-black">Transfers go here</span>
+          </span>
+          <span class="w-[130px] shrink-0 text-center text-[9px] text-red-900 font-black uppercase tabular-nums">{{ row.count }} {{ row.count === 1 ? 'track' : 'tracks' }}</span>
+          <div v-if="row.name" class="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1.5 pl-6 bg-gradient-to-r from-transparent via-[#0d0a10] to-[#0d0a10] opacity-0 pointer-events-none group-hover/grp:opacity-100 group-hover/grp:pointer-events-auto transition-opacity">
+            <button @click.stop="renameGroupPrompt(row.gIdx)" title="Rename group"
+                    class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-500/40 transition-all">
+              <i class="fas fa-pencil-alt text-[10px]"></i>
+            </button>
+            <button @click.stop="ungroupGroup(row.gIdx)" title="Ungroup (the tracks stay on the disc)"
+                    class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-500/40 transition-all">
+              <i class="fas fa-object-ungroup text-[10px]"></i>
+            </button>
+            <button @click.stop="deleteGroupWithTracks(row.gIdx)" title="Delete the group and its tracks from the disc"
+                    class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-red-500 hover:border-red-500/40 hover:bg-red-500/10 transition-all">
+              <i class="fas fa-trash-alt text-[10px]"></i>
+            </button>
+          </div>
+        </div>
+        <div v-else :key="row.key" @click="toggleTrackSelect(row.track.no, $event)"
+             :draggable="canDragTracks && editingTrack === null" @dragstart="trackDragStart(row.track.no, $event)" @dragend="trackDragEnd"
+             @dragover="trackDragOver(row.track.no, $event)" @drop="trackDrop($event)"
+             class="group/track relative h-[57px] box-border flex items-center border-b border-red-500/5 hover:bg-red-500/[0.04] transition-colors cursor-pointer text-[11px]"
+             :class="{
+               'bg-red-500/[0.08]': isTrackSelected(row.track.no),
+               'opacity-40': dragTrack === row.track.no,
+               'shadow-[inset_0_2px_0_#ef4444]': dropAt && dropAt.kind === 'track' && dropAt.no === row.track.no && !dropAt.after,
+               'shadow-[inset_0_-2px_0_#ef4444]': dropAt && dropAt.kind === 'track' && dropAt.no === row.track.no && dropAt.after
+             }">
+          <span class="w-14 shrink-0 flex justify-center">
+            <span class="w-6 h-6 inline-flex items-center justify-center text-[10px] font-black rounded-sm tabular-nums transition-colors"
+                  :class="isTrackSelected(row.track.no) ? 'bg-red-500 text-black' : 'bg-red-950/60 text-red-400 group-hover/track:bg-red-500 group-hover/track:text-black'">{{ row.track.no + 1 }}</span>
+          </span>
+          <div class="flex-1 min-w-0 px-4">
+            <input v-if="editingTrack === row.track.no" v-model="editingName" ref="trackEdit" @click.stop
+                   @keydown.enter.prevent="commitTrackEdit(0)" @keydown.tab.prevent="commitTrackEdit($event.shiftKey ? -1 : 1)"
+                   @keydown.esc.prevent="cancelTrackEdit" @blur="commitTrackEdit(0, row.track.no)"
+                   class="w-full bg-black border border-red-500 text-white font-bold px-1.5 py-0.5 outline-none">
+            <p v-else @click.stop="startTrackEdit(row.track.no)" title="Click to rename"
+               class="m-0 inline-block max-w-full align-middle truncate text-red-50 font-bold group-hover/track:text-white hover:underline decoration-red-500/60 underline-offset-2 cursor-text transition-colors">{{ row.track.name.trim() || 'Untitled' }}</p>
+          </div>
+          <span class="min-w-[31px] shrink-0 px-4 box-content text-right text-red-800 font-bold tabular-nums whitespace-nowrap">{{ displayTime(row.track.time) }}</span>
+          <span class="w-[130px] shrink-0 flex justify-center">
+            <span class="px-2 py-0.5 text-[8px] font-black border bg-red-500/10 text-red-500 border-red-500/25">{{ row.track.format }}</span>
+          </span>
+            <div class="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1.5 pl-6 bg-gradient-to-r from-transparent via-[#0a0c14] to-[#0a0c14] opacity-0 pointer-events-none group-hover/track:opacity-100 group-hover/track:pointer-events-auto transition-opacity">
+              <button @click.stop="startTrackEdit(row.track.no)" title="Rename"
+                      class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-500/40 transition-all">
+                <i class="fas fa-pencil-alt text-[10px]"></i>
+              </button>
+              <button v-if="mode === 'md'" @click.stop="runAction('play', row.track.no)" title="Play"
+                      class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-400 hover:border-cyan-500/40 transition-all">
+                <i class="fas fa-play-circle text-[10px]"></i>
+              </button>
+              <button @click.stop="showMoveTrackModal(row.track.no)" title="Move"
+                      class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-500/40 transition-all cursor-grab">
+                <i class="fas fa-arrows-alt text-[10px]"></i>
+              </button>
+              <button @click.stop="deleteTrackSingle(row.track.no)" title="Delete from disc"
+                      class="w-7 h-7 flex items-center justify-center bg-slate-900 border border-slate-800 text-slate-400 hover:text-red-500 hover:border-red-500/40 hover:bg-red-500/10 transition-all">
+                <i class="fas fa-trash-alt text-[10px]"></i>
+              </button>
+            </div>
         </div>
       </template>
 
-    </b-overlay>
+      <!-- Empty state -->
+      <div v-if="tracks.length === 0 && !showOverlay" class="flex flex-col items-center justify-center py-16 text-slate-600">
+        <img src="~@/assets/minidisc-large.png" alt="" class="w-24 h-24 mb-3 object-contain opacity-30">
+        <span class="text-[11px]">{{ noDisc ? 'Insert a disc' : 'No tracks on disc' }}</span>
+      </div>
+    </div>
 
-  </div>
+    <!-- Footer: same height as the file panel's footer; disc usage lives here -->
+    <footer class="h-10 shrink-0 px-4 bg-black/60 border-t border-red-500/10 flex items-center gap-4 relative z-20">
+      <button v-if="download" @click="downloadTracks" :disabled="isBusy || selected.length === 0"
+              class="flex items-center gap-2 text-[9px] leading-none font-black uppercase text-slate-500 hover:text-white transition-colors disabled:opacity-30">
+        <i class="fas fa-download text-[9px] leading-none relative -top-px"></i><span class="leading-none">Download</span>
+      </button>
+      <!-- This recorder can only send tracks back through its service mode, which is off: say where to turn it on -->
+      <button v-else-if="downloadOffered" @click="offerServiceModeDownload" :disabled="isBusy"
+              title="Downloading from this recorder is in Settings > Experiments"
+              class="flex items-center gap-2 text-[9px] leading-none font-black uppercase text-slate-500 hover:text-white transition-colors disabled:opacity-30">
+        <i class="fas fa-download text-[9px] leading-none relative -top-px"></i><span class="leading-none">Download</span>
+      </button>
+      <template v-if="info.device">
+        <span class="text-[9px] text-red-800 font-black uppercase tracking-wider whitespace-nowrap">{{ storagePercent }}% used</span>
+        <div class="flex-1 h-1 bg-red-900/30 overflow-hidden">
+          <div class="h-full bg-red-500 transition-all duration-1000" :class="{ 'animate-pulse': isBusy }" :style="{ width: storagePercent + '%' }"></div>
+        </div>
+        <span class="text-[9px] text-red-400 font-black whitespace-nowrap">{{ device.state.activity || freeText }}</span>
+      </template>
+      <span v-else class="flex-1"></span>
+      <div class="flex items-center gap-2">
+        <span class="w-1.5 h-1.5 rounded-full" :class="info.device ? 'bg-red-500 shadow-[0_0_6px_#ef4444]' : 'bg-slate-700'"></span>
+        <span class="text-[9px] font-black uppercase tracking-wider" :class="info.device ? 'text-red-400' : 'text-slate-600'">{{ info.device ? 'Connected' : 'Offline' }}</span>
+      </div>
+    </footer>
+  </section>
 </template>
 
 <script>
 import bus from '@/bus'
-import { netmdcliPath, himdcliPath } from '@/binaries'
-import { convertAudio, ensureDirSync, sanitizeName } from '@/common'
-import { sonyVid, sharpVid, sonyMDPids, sonyHiMDPids, sharpPids } from '@/deviceIDs'
+import { convertAudio, ensureDirSync } from '@/common'
+import { needsServiceModeDownload } from '@/deviceIDs'
+import { device, start as startDevice, discLocked } from '@/device'
+import { history } from '@/history'
+import { parseTime, formatDuration } from '@/tracklist'
+import { parseTrackTitle } from '@/titles'
+import { groupTracks, renameGroup, ungroup, afterTracksDeleted, afterTrackMoved } from '@/groups'
+import TrackListModal from './TrackListModal'
 import path from 'path'
+const fs = require('fs-extra')
 const checkDiskSpace = require('check-disk-space')
-const usbDetect = require('usb-detection')
 const homedir = require('os').homedir()
 const del = require('del')
 const Store = require('electron-store')
 const store = new Store()
+const errorText = error => (error && error.message) || String(error)
+// The disc listing with one track renamed (after a rename, instead of re-reading).
+// name: as the engine read it back, when it does (netmd-js), else as typed
+const renamedTrack = (disc, no, name) => ({
+  ...disc,
+  tracks: disc.tracks.map(track => track.no === no ? { ...track, name } : track),
+  groups: (disc.groups || []).map(group => ({ ...group, tracks: group.tracks.map(track => track.id === no ? { ...track, name } : track) }))
+})
 export default {
+  components: { TrackListModal },
   data () {
     return {
       lsmd: [],
       info: { title: '', device: '' },
       tracks: [],
-      isBusy: false,
-      fields: [
-        { key: 'no', sortable: true },
-        { key: 'name', sortable: true },
-        { key: 'time', sortable: true },
-        { key: 'formatted', label: '' }
-      ],
+      groups: [],
+      expandedGroups: [],
+      // Busy with something the file panel started (a transfer)
+      busBusy: false,
+      device,
       selected: [],
+      lastSelectedTrackNo: undefined,
       renameTrackName: '',
       renameTrackId: 0,
       oldTrackPosition: 0,
       newTrackPosition: 0,
-      showOverlay: true,
-      communicating: false,
-      downloadDir: path.join(homedir, 'pmd-music') + path.sep,
+      downloadDir: homedir + path.sep + 'pmd-music' + path.sep,
       downloadFormat: 'FLAC',
       download: false,
+      // Settings > MD: read tracks from other Sony/Aiwa recorders through
+      // their factory mode (netmd-exploits)
+      factoryDownload: false,
+      connectedName: '',
+      downloadOffered: false,
       useSonicStageNos: true,
       progress: 'Idle',
       himdPath: '',
+      himdAccessMode: 'filesystem',
       mode: 'md',
-      deviceMode: 'md',
-      deviceName: null,
-      packageError: false
+      mdEngine: 'netmd-js',
+      packageError: false,
+      isEditingDisc: false,
+      menuOpen: false,
+      // In-place track renaming: the track being edited (0-based) and its text
+      editingTrack: null,
+      // Dragging a disc track: its number, and where it would land
+      // ({ kind: 'track', no, after } or { kind: 'group', gIdx })
+      dragTrack: null,
+      dropAt: null,
+      // Title of the group new transfers go into (click a group heading), or null
+      transferTarget: null,
+      // Group name dialog: { tracks } for a new group, { index } to rename one
+      groupDraft: null,
+      groupNameDraft: '',
+      editingName: ''
+    }
+  },
+  directives: {
+    // Closes the disc actions menu when clicking anywhere else
+    clickOutside: {
+      bind (el, binding) {
+        el._clickOutside = event => { if (!el.contains(event.target)) binding.value(event) }
+        document.addEventListener('mousedown', el._clickOutside)
+      },
+      unbind (el) {
+        document.removeEventListener('mousedown', el._clickOutside)
+      }
+    }
+  },
+  computed: {
+    // The recorder's state, from the orchestrator (src/renderer/device)
+    status () {
+      return this.device.state.status
+    },
+    recorderName () {
+      return (this.device.state.recorder && this.device.state.recorder.name) || ''
+    },
+    showOverlay () {
+      return !['ready', 'no-disc', 'working', 'transferring'].includes(this.status)
+    },
+    noDisc () {
+      return this.status === 'no-disc'
+    },
+    isBusy () {
+      return this.busBusy || ['working', 'transferring', 'connecting'].includes(this.status)
+    },
+    menuItems () {
+      const connected = this.info.device !== '' && !this.showOverlay
+      const noneSelected = this.selected.length === 0
+      return [
+        { label: 'Rename disc', icon: 'fa-pencil-alt', action: 'startDiscEdit', disabled: !connected },
+        { label: 'Group selected tracks', icon: 'fa-folder-plus', action: 'groupSelected', disabled: !connected || noneSelected || this.isBusy || this.mdEngine === 'linux-minidisc' },
+        { label: 'Export track list', icon: 'fa-file-export', action: 'openExport', disabled: !connected || this.tracks.length === 0 },
+        { label: 'Import titles', icon: 'fa-file-import', action: 'openImport', disabled: !connected || this.tracks.length === 0 || this.isBusy },
+        { label: 'Download selected', icon: 'fa-download', action: 'downloadTracks', disabled: !connected || !this.download || noneSelected || this.isBusy },
+        { label: 'Delete selected', icon: 'fa-times', action: 'deleteSelectedTracks', disabled: !connected || noneSelected || this.isBusy, danger: true },
+        { label: 'Read the disc again', icon: 'fa-sync-alt', action: 'rescan', disabled: this.isBusy }
+      ]
+    },
+    discSubtitle () {
+      if (!this.info.device) return this.mode === 'himd' ? 'Connect a Hi-MD recorder' : 'Connect a NetMD recorder or deck'
+      if (this.noDisc) return this.info.device + ' · No disc'
+      if (this.selected.length) return this.selected.length + ' selected'
+      const count = this.tracks.length + (this.tracks.length === 1 ? ' track' : ' tracks')
+      const free = this.freeText
+      return [this.info.device, count, free].filter(Boolean).join(' · ')
+    },
+    // "00:32:17+009" from netmd-js as "32:17 free"; Hi-MD reports bytes ("1.2 GB")
+    // Only a disc with real groups gets the grouped view; netmd-js reports an
+    // ungrouped disc as one nameless group, which is just the plain list
+    // Rows to show: group headings (when the disc has real groups) and tracks.
+    // Group rows from netmd-js carry their own track copies; use the main
+    // track list so both views share fields (no, name, time, format).
+    displayRows () {
+      if (!this.hasNamedGroups) return this.tracks.map(track => ({ kind: 'track', key: 't-' + track.no, track }))
+      const byNo = new Map(this.tracks.map(track => [track.no, track]))
+      const rows = []
+      this.groups.forEach((group, gIdx) => {
+        rows.push({ kind: 'group', key: 'g-' + gIdx, gIdx, name: group.name, count: group.tracks.length })
+        if (!this.isGroupExpanded(gIdx)) return
+        for (const t of group.tracks) {
+          const track = byNo.get(t.id)
+          if (track) rows.push({ kind: 'track', key: 'gt-' + t.id, track })
+        }
+      })
+      return rows
+    },
+    // Reordering by drag: not mid-operation, and with groups only when the
+    // engine can rewrite them
+    canDragTracks () {
+      return !this.isBusy && this.tracks.length > 1 && (this.canTarget || !this.hasNamedGroups)
+    },
+    // Picking a transfer target needs an engine that can write groups
+    canTarget () {
+      return this.mode === 'himd' || this.mdEngine === 'netmd-js'
+    },
+    hasNamedGroups () {
+      return this.groups.some(group => group.name)
+    },
+    freeText () {
+      const free = this.info.availableTime
+      if (!free) return ''
+      return (/\d:\d/.test(free) ? formatDuration(parseTime(free)) : free) + ' free'
+    },
+    storagePercent () {
+      const used = parseTime(this.info.recordedTime)
+      const avail = parseTime(this.info.availableTime)
+      const total = used + avail
+      if (total <= 0) return 0
+      return Math.round((used / total) * 100)
     }
   },
   mounted () {
-    this.readNetMd()
-    bus.$on('track-sent', () => {
-      this.readNetMd()
-    })
     bus.$on('netmd-status', (data) => {
-      if ('eventType' in data) {
-        console.log(data)
-        if (data.eventType === 'no-connection') {
-          this.showOverlay = true
-        } else {
-          this.showOverlay = false
-        }
-      }
       if ('isBusy' in data) {
-        this.isBusy = data.isBusy
+        this.busBusy = data.isBusy
       }
       if ('deviceName' in data) {
-        this.download = (data.deviceName === 'Sony MZ-RH1') || (this.mode === 'himd')
+        this.connectedName = data.deviceName || ''
+        this.updateDownloadable()
       }
       if ('progress' in data) {
         this.progress = data.progress
-        console.log('progress ' + this.progress)
       }
     })
     bus.$on('track-action', (data) => {
@@ -202,323 +441,427 @@ export default {
     })
     bus.$on('config-update', () => {
       this.readConfig()
-      this.readNetMd()
     })
     bus.$on('package-error', (data) => {
       this.packageError = data
     })
-    this.readNetMd()
-    // USB auto-detection
-    usbDetect.startMonitoring()
-    usbDetect.on('add', async (device) => {
-      console.log(device)
-      let retries = 10
-      let mdTimeout = 1500
-      let himdTimeout = 3000
-      switch (device.vendorId) {
-        case sonyVid:
-          if (device.productId in sonyMDPids) {
-            // Sony NetMD
-            this.deviceMode = 'md'
-            this.deviceName = sonyMDPids[device.productId]
-            console.log('Sony MD: ' + this.deviceName)
-
-            // Device is not always immediately ready, retry until ready
-            // This is not ideal.
-            this.communicating = true
-            await new Promise(async (resolve, reject) => setTimeout(resolve, 1500))
-            this.connectToDevice(retries, mdTimeout)
-          } else if (device.productId in sonyHiMDPids) {
-            // Sony HiMD
-            this.deviceMode = 'himd'
-            this.deviceName = sonyHiMDPids[device.productId]
-            console.log('Sony HiMD: ' + this.deviceName)
-
-            // Device is not always immediately ready, retry until ready
-            // This is not ideal.
-            this.communicating = true
-            await new Promise(async (resolve, reject) => setTimeout(resolve, 4000))
-            this.connectToDevice(retries, himdTimeout)
-          } else {
-            console.log('Unknown Sony product')
-          }
-          break
-
-        case sharpVid:
-          // Sharp NetMD
-          if (device.productId in sharpPids) {
-            this.deviceMode = 'md'
-            this.deviceName = sharpPids[device.productId]
-            console.log('SharpMD: ' + this.deviceName)
-
-            // Device is not always immediately ready, retry until ready
-            // This is not ideal.
-            this.communicating = true
-            await new Promise(async (resolve, reject) => setTimeout(resolve, 1500))
-            this.connectToDevice(retries, mdTimeout)
-          } else {
-            console.log('Unknown Sharp product')
-          }
-          break
-      }
-    })
-    usbDetect.on('remove', (device) => { this.readNetMd() })
-    usbDetect.on('change', (device) => { this.readNetMd() })
+    // The orchestrator watches USB, the window and the settings itself
+    startDevice()
+    this.showDisc(device.state.disc)
+  },
+  watch: {
+    // Each new reading of the disc (or a removed disc) replaces the listing.
+    // The panel keeps its own copies so it can show an edit straight away.
+    'device.state.disc': function (disc) {
+      this.showDisc(disc)
+    },
+    'device.state.recorder': function () {
+      if (!this.device.state.disc) this.showDisc(null)
+    }
   },
   methods: {
-    /**
-      * Use the netmdcli binary to read in info
-      * The python output is actually easier to work with but can't include that in the app easily
-      */
-    readNetMd: function () {
-      bus.$emit('netmd-status', { eventType: 'no-connection', deviceName: '' })
-      this.communicating = true
-      if (this.mode === 'himd') {
-        console.log('Attempting to read from HiMD')
+    showDisc: function (disc) {
+      const before = this.tracks
+      const sameDisc = disc && before.length === disc.tracks.length && this.info.title === disc.info.title
+      if (!disc) {
+        const online = ['ready', 'no-disc', 'working', 'transferring'].includes(this.status)
+        this.info = { title: '', device: online && this.recorderName ? this.recorderName : '', availableTime: '', recordedTime: '' }
+        this.tracks = []
+        this.groups = []
+        this.selected = []
+        return
+      }
+      this.info = { ...disc.info }
+      this.tracks = disc.tracks.map(track => ({ ...track }))
+      this.groups = (disc.groups || []).map(group => ({ ...group, tracks: group.tracks.map(track => ({ ...track })) }))
+      this.expandedGroups = this.groups.map((g, i) => i)
+      // Keep the selection while it still means the same tracks
+      this.selected = sameDisc ? this.selected.map(s => this.tracks.find(t => t.no === s.no)).filter(Boolean) : []
+      // A target group that no longer exists (ungrouped, other disc) is dropped
+      if (this.transferTarget && !this.groups.some(group => group.name === this.transferTarget)) {
+        this.transferTarget = null
+        bus.$emit('netmd-status', { transferTarget: null })
+      }
+      // In Hi-MD filesystem mode the free space comes from the mounted drive
+      if (this.mode === 'himd' && this.himdAccessMode !== 'direct' && this.himdPath) {
+        checkDiskSpace(this.himdPath).then((discspace) => {
+          this.info.device = 'Hi-MD: ' + this.himdPath
+          bus.$emit('netmd-status', { freeSpace: discspace.free })
+          this.info.availableTime = this.formatBytes(discspace.free)
+        }).catch((error) => {
+          console.warn('Could not stat Hi-MD volume:', error.message)
+        })
+      }
+    },
+    rescan: function () {
+      return device.rescan()
+    },
+    // Run an operation on the recorder through the orchestrator, write it to
+    // History, and show what went wrong if it fails. A recorder that stops
+    // responding shows in the panel itself, so that needs no extra message.
+    // Returns true when it worked.
+    perform: async function (label, work, { log, options } = {}) {
+      try {
+        const run = () => device.run(label, work, options)
+        await (log ? this.logged(log.type, log.details, run) : run())
+        return true
+      } catch (error) {
+        console.error(label + ' failed:', error)
+        // Not responding and locked discs have their own explanations
+        if (error.name !== 'TimeLimitError' && error.name !== 'LockedError') {
+          await this.$bvModal.msgBoxOk(errorText(error), { title: label + ': that didn\'t work', centered: true })
+        }
+        return false
+      }
+    },
+    // ---- Groups --------------------------------------------------------------
+    // The disc's named groups as [{ title, tracks: [0-based] }] (src/renderer/groups.js)
+    namedGroups: function () {
+      return this.groups.filter(group => group.name).map(group => ({ title: group.name, tracks: group.tracks.map(track => track.id) }))
+    },
+    // this.groups index (shown rows) to namedGroups index
+    namedIndex: function (gIdx) {
+      return this.groups.slice(0, gIdx + 1).filter(group => group.name).length - 1
+    },
+    toggleTarget: function (title) {
+      this.transferTarget = this.transferTarget === title ? null : title
+      bus.$emit('netmd-status', { transferTarget: this.transferTarget })
+    },
+    groupSelected: async function () {
+      if (discLocked()) return
+      const tracks = this.selected.map(track => track.no)
+      try {
+        groupTracks(this.namedGroups(), tracks, 'check') // validate before asking for a name
+      } catch (error) {
+        await this.$bvModal.msgBoxOk(error.message, { title: 'Can\'t group these tracks', centered: true })
+        return
+      }
+      this.groupDraft = { tracks }
+      this.groupNameDraft = ''
+      this.$refs['group-name'].show()
+    },
+    renameGroupPrompt: function (gIdx) {
+      if (discLocked()) return
+      this.groupDraft = { index: this.namedIndex(gIdx) }
+      this.groupNameDraft = this.groups[gIdx].name
+      this.$refs['group-name'].show()
+    },
+    confirmGroupName: async function () {
+      const draft = this.groupDraft
+      const title = this.groupNameDraft.trim()
+      if (!draft) return
+      if (draft.index !== undefined) {
+        // Keep it as the transfer target under its new name
+        const oldTitle = (this.namedGroups()[draft.index] || {}).title
+        if (oldTitle && oldTitle === this.transferTarget && title) this.toggleTarget(title)
+        await this.applyGroups(renameGroup(this.namedGroups(), draft.index, title), `Renamed a group to "${title}"`)
       } else {
-        console.log('Attempting to read from NetMD')
+        await this.applyGroups(groupTracks(this.namedGroups(), draft.tracks, title), `Grouped ${draft.tracks.length} ${draft.tracks.length === 1 ? 'track' : 'tracks'} as "${title || 'New group'}"`)
       }
-      this.tracks = []
-      return new Promise((resolve, reject) => {
-        let netmdcli
-        let stringData = ''
-        if (this.mode === 'himd') {
-          netmdcli = require('child_process').spawn(himdcliPath, [this.himdPath, 'tracks', 'json'])
-        } else {
-          netmdcli = require('child_process').spawn(netmdcliPath, ['-v'])
+    },
+    ungroupGroup: async function (gIdx) {
+      if (discLocked()) return
+      const name = this.groups[gIdx].name
+      await this.applyGroups(ungroup(this.namedGroups(), this.namedIndex(gIdx)), `Ungrouped "${name}"`)
+    },
+    applyGroups: async function (groups, summary) {
+      await this.perform('Updating groups', engine => engine.setGroups(groups), { log: { type: 'groups', details: { summary } } })
+      this.selected = []
+    },
+    // Runs a disc action and writes how it went to History
+    logged: async function (type, details, work) {
+      try {
+        const value = await work()
+        history().record(type, { ...details, ok: true })
+        return value
+      } catch (error) {
+        history().record(type, { ...details, ok: false, error: errorText(error) })
+        throw error
+      }
+    },
+    // "00:03:00+128" from the engine as "3:00"; hours appear past an hour
+    displayTime: function (time) {
+      return formatDuration(parseTime(time))
+    },
+    startTrackEdit: function (no) {
+      const track = this.tracks.find(t => t.no === no)
+      if (!track || this.isBusy || discLocked()) return
+      this.editingTrack = no
+      this.editingName = track.name.trim()
+      // Make sure a collapsed group shows the track being edited
+      this.groups.forEach((group, i) => {
+        if (group.tracks.some(t => t.id === no) && !this.expandedGroups.includes(i)) this.expandedGroups.push(i)
+      })
+      this.$nextTick(() => {
+        const input = [].concat(this.$refs.trackEdit || [])[0]
+        if (input) { input.focus(); input.select() }
+      })
+    },
+    cancelTrackEdit: function () {
+      this.editingTrack = null
+    },
+    // Saves the edit, then moves to the next (1) or previous (-1) track, or
+    // stops (0). The new name shows straight away and the orchestrator updates
+    // its listing from the rename rather than re-reading the disc, so naming a
+    // whole disc is just type, Enter, type, Enter.
+    commitTrackEdit: function (step, fromTrack) {
+      if (this.editingTrack === null) return
+      // A blur from an input that's already been replaced (Enter/Tab moved on)
+      if (fromTrack !== undefined && fromTrack !== this.editingTrack) return
+      const no = this.editingTrack
+      const track = this.tracks.find(t => t.no === no)
+      const title = this.editingName.trim()
+      this.editingTrack = null
+      if (track && title !== track.name.trim()) {
+        const name = title || ' '
+        track.name = name
+        for (const group of this.groups) {
+          const grouped = group.tracks.find(t => t.id === no)
+          if (grouped) grouped.name = name
         }
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
+        this.perform('Renaming track ' + (no + 1), engine => engine.renameTrack(no, title), {
+          log: { type: 'rename', details: { track: no + 1, title } },
+          options: { patch: (disc, stored) => renamedTrack(disc, no, stored || name) }
         })
-        netmdcli.stdout.on('data', data => {
-          // buffer output from netmdcli
-          stringData += data.toString()
-        })
-        netmdcli.on('close', (code) => {
-          // on exit, process the output data
-          // get JSON response from netmdcli, store full response for later
-          console.log(stringData)
-          if (this.IsJsonString(stringData)) {
-            let jsonData = JSON.parse(stringData)
-            this.info = jsonData
-            if (this.mode === 'himd') {
-              checkDiskSpace(this.himdPath).then((discspace) => {
-                this.info.device = 'Hi-MD: ' + this.himdPath
-                bus.$emit('netmd-status', { 'freeSpace': discspace.free })
-                this.info.availableTime = this.formatBytes(discspace.free)
-              })
-            }
-            // parse track data into array format for table display
-            let results = Object.keys(jsonData.tracks).map((key) => {
-              return jsonData.tracks[key]
-            })
-            this.tracks = results
-            console.log(results)
-            console.log(this.info.recordedTime !== '00:00:00.00' && this.tracks.length === 0)
+      }
+      const next = no + step
+      if (step && this.tracks.some(t => t.no === next)) this.startTrackEdit(next)
+    },
+    openExport: function () {
+      this.$refs.tracklist.open('export')
+    },
+    openImport: function () {
+      if (discLocked()) return
+      this.$refs.tracklist.open('import')
+    },
+    getFileTitles: function () {
+      let titles = []
+      bus.$emit('request-file-titles', list => { titles = list })
+      return titles
+    },
+    // Track list import: errors go back to the import dialog
+    applyTitles: async function ({ renames, discTitle }) {
+      await device.run('Applying titles', async engine => {
+        for (const rename of renames) {
+          await engine.renameTrack(rename.no, rename.title)
+        }
+        if (discTitle) await engine.renameDisc(discTitle)
+      })
+    },
+    closeMenu: function () {
+      this.menuOpen = false
+    },
+    runMenu: function (item) {
+      this.menuOpen = false
+      if (!item.disabled) this[item.action]()
+    },
+    startDiscEdit: function () {
+      if (this.info.device === '' || this.noDisc || discLocked()) return
+      this.isEditingDisc = true
+      this.$nextTick(() => {
+        const input = this.$el.querySelector('input.bg-black')
+        if (input) input.focus()
+      })
+    },
+    finishDiscEdit: function () {
+      if (!this.isEditingDisc) return
+      this.isEditingDisc = false
+      this.renameDisc()
+    },
+    // The disc title is edited in place (info.title); the disc is then re-read,
+    // which also puts the old title back if the rename failed
+    renameDisc: function () {
+      const title = this.info.title
+      if (device.state.disc && title === device.state.disc.info.title) return
+      return this.perform('Renaming the disc', engine => engine.renameDisc(title), { log: { type: 'rename-disc', details: { title } } })
+    },
+    toggleGroup: function (gIdx) {
+      const idx = this.expandedGroups.indexOf(gIdx)
+      if (idx >= 0) {
+        this.expandedGroups.splice(idx, 1)
+      } else {
+        this.expandedGroups.push(gIdx)
+      }
+    },
+    isGroupExpanded: function (gIdx) {
+      return this.expandedGroups.includes(gIdx)
+    },
+    toggleTrackSelect: function (trackNo, event) {
+      const track = this.tracks.find(t => t.no === trackNo)
+      if (!track) return
 
-            // if in netmd mode, check that valid data comes back - sometimes this can return placeholder data if quieried shortly after device connection
-            if (this.mode === 'md') {
-              // This is an awful check, that I hate.
-              // Ensure 'sane' data comes back from netmdcli before resolving
-              if ((this.info.recordedTime !== '00:00:00.00' && this.tracks.length === 0) || (this.info.recordedTime === '00:00:00.00' && this.info.availableTime === '00:00:00.00')) {
-                let errorMessage = { message: 'Device not ready, recordedTime: ' + this.info.recordedTime + ' availableTime: ' + this.info.availableTime + ' Tracks: ' + this.tracks.length }
-                reject(errorMessage)
-              } else if (this.tracks.length > 0) {
-                if ((this.tracks[0]['protect'] === 'UNKNOWN') && (this.tracks[0]['bitrate'] === 'UNKNOWN') && (this.tracks[0]['name'] === '')) {
-                  let errorMessage = { message: 'Device not ready, recordedTime: ' + this.info.recordedTime + ' availableTime: ' + this.info.availableTime + ' Tracks: ' + this.tracks.length }
-                  reject(errorMessage)
-                }
-              }
-            }
-            // Getting a response was successful, resolve and notify
-            bus.$emit('netmd-status', { eventType: 'ready' })
-            bus.$emit('netmd-status', { progress: 'Idle' })
-            this.communicating = false
-            resolve()
-          } else if (stringData.includes('no NetMD device')) {
-            // netmd cli cannot connect to a device
-            this.info.device = ''
-            this.info.availableTime = ''
-            this.info.title = ''
-            this.communicating = false
-            console.log('no devices found')
-            let errorMessage = { message: 'No NetMD devices found' }
-            reject(errorMessage)
-          } else if (stringData.includes('Error opening directory')) {
-            this.info.device = ''
-            this.info.availableTime = ''
-            this.info.title = ''
-            this.communicating = false
-            let errorMessage = { message: 'Cannot open himd directory' }
-            reject(errorMessage)
-          } else {
-            console.error('CLI did not return valid json data')
-          }
-        })
-        // if RH1, show button. VID/PID taken from libnetmd/netmd_dev.c {0x54c, 0x286}
-        usbDetect.find(0x54c, 0x286, function (err, devices) {
-          if (err) {
-            console.log(err)
-            throw err
-          }
-          if (devices.length) bus.$emit('netmd-status', { deviceName: 'Sony MZ-RH1' })
-        })
-      })
-    },
-    /**
-      * Track which rows are selected
-      */
-    rowSelected: function (items) {
-      this.selected = items
-    },
-    /**
-      * Erase All
-      * This deletes all tracks, I'd prefer this to do a proper "erase" command later.
-      */
-    eraseDisc: async function () {
-      let self = this
-      await this.deleteTrack(0, this.tracks.length)
-        .then(await function () {
-          self.readNetMd()
-        })
-    },
-    /**
-      * Delete a selected track
-      * This will allow to select a range of tracks in the future
-      */
-    deleteSelectedTracks: async function () {
-      if (this.selected[0] !== undefined) {
-        for (const track of this.selected.reverse()) {
-          console.log('Deleting: ' + track.no)
-          await this.deleteTrack(track.no, track.no)
+      if (event.shiftKey && this.lastSelectedTrackNo !== undefined) {
+        const start = Math.min(this.lastSelectedTrackNo, trackNo)
+        const end = Math.max(this.lastSelectedTrackNo, trackNo)
+        this.selected = this.tracks.filter(t => t.no >= start && t.no <= end)
+      } else if (event.ctrlKey || event.metaKey) {
+        const idx = this.selected.findIndex(t => t.no === trackNo)
+        if (idx >= 0) {
+          this.selected.splice(idx, 1)
+        } else {
+          this.selected.push(track)
         }
-        this.readNetMd()
+      } else {
+        this.selected = [track]
       }
+      this.lastSelectedTrackNo = trackNo
     },
-    /**
-      * Delete track using netmdcli
-      */
-    deleteTrack: async function (trackFrom, trackTo) {
-      // this.progress = 'Deleting Track: ' + trackNo
-      return new Promise((resolve, reject) => {
-        let netmdcli = require('child_process').spawn(netmdcliPath, ['delete', trackFrom, trackTo])
-        netmdcli.on('close', (code) => {
-          console.log(`child process exited with code ${code}`)
-          resolve()
-        })
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
-        })
+    isTrackSelected: function (trackNo) {
+      return this.selected.some(t => t.no === trackNo)
+    },
+    confirmAction: function (message, okTitle) {
+      return this.$bvModal.msgBoxConfirm(message, {
+        title: 'Are you sure?',
+        okTitle,
+        okVariant: 'danger',
+        cancelTitle: 'Cancel',
+        centered: true
       })
     },
-    /**
-      * Rename track modal
-      */
+    eraseDisc: async function () {
+      if (discLocked()) return
+      const count = this.tracks.length
+      if (!(await this.confirmAction(`Erase all ${count} ${count === 1 ? 'track' : 'tracks'} and the title from "${this.info.title || 'this disc'}"? This cannot be undone.`, 'Erase disc'))) return
+      await this.perform('Erasing the disc', engine => engine.eraseDisc(), { log: { type: 'erase', details: { count } } })
+    },
+    deleteSelectedTracks: async function () {
+      if (discLocked()) return
+      const count = this.selected.length
+      if (count === 0) return
+      if (!(await this.confirmAction(`Delete ${count} selected ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
+      const nos = this.selected.map(track => track.no)
+      const numbers = [...nos].sort((a, b) => a - b).map(no => no + 1).join(', ')
+      await this.deleteTracksKeepingGroups(nos, count === 1 ? 'Deleting track ' + numbers : `Deleting ${count} tracks`, { count, tracks: numbers })
+    },
+    deleteTrackSingle: async function (trackNo) {
+      if (discLocked()) return
+      const track = this.tracks.find(t => t.no === trackNo)
+      const name = track && track.name.trim() ? `"${track.name.trim()}"` : 'this track'
+      if (!(await this.confirmAction(`Delete track ${trackNo + 1}, ${name}, from the disc? This cannot be undone.`, 'Delete'))) return
+      await this.deleteTracksKeepingGroups([trackNo], 'Deleting track ' + (trackNo + 1), { count: 1, tracks: String(trackNo + 1) })
+    },
+    // Delete tracks highest-first (each delete moves later tracks up), then
+    // rewrite the groups to match: they're stored as track ranges that don't
+    // move by themselves, so later groups would point at the wrong tracks
+    deleteTracksKeepingGroups: async function (nos, label, details) {
+      const groupsBefore = this.namedGroups()
+      await this.perform(label, async engine => {
+        for (const no of [...nos].sort((a, b) => b - a)) {
+          await engine.deleteTrack(no, no)
+        }
+        if (groupsBefore.length && engine.setGroups) await engine.setGroups(afterTracksDeleted(groupsBefore, nos))
+      }, { log: { type: 'delete', details } })
+      this.selected = []
+    },
+    // Delete a group and its tracks from the disc (Ungroup keeps the tracks)
+    deleteGroupWithTracks: async function (gIdx) {
+      if (discLocked()) return
+      const group = this.groups[gIdx]
+      if (!group) return
+      const nos = group.tracks.map(track => track.id)
+      const count = nos.length
+      if (!(await this.confirmAction(`Delete the group "${group.name}" and its ${count} ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
+      await this.deleteTracksKeepingGroups(nos, `Deleting "${group.name}"`, { count, group: group.name, tracks: nos.map(no => no + 1).join(', ') })
+    },
     showRenameModal: function (trackNo, title) {
+      if (discLocked()) return
       this.renameTrackName = title
       this.renameTrackId = trackNo
       this.$refs['rename-track'].show()
     },
-    /**
-      * Rename track using netmdcli
-      */
-    renameTrack: function (trackNo, title) {
-      // this.progress = 'Renaming Track: ' + trackNo
-      return new Promise((resolve, reject) => {
-        trackNo = parseInt(this.renameTrackId, 10)
-        this.renameTrackName = sanitizeName(this.renameTrackName)
-        console.log(trackNo + ':' + this.renameTrackName)
-        let netmdcli = require('child_process').spawn(netmdcliPath, ['rename', trackNo, this.renameTrackName])
-        netmdcli.on('close', (code) => {
-          console.log(`child process exited with code ${code}`)
-          this.readNetMd()
-          resolve()
-        })
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
-        })
+    renameTrack: function () {
+      const no = parseInt(this.renameTrackId, 10)
+      const title = this.renameTrackName
+      return this.perform('Renaming track ' + (no + 1), engine => engine.renameTrack(no, title), {
+        log: { type: 'rename', details: { track: no + 1, title } },
+        options: { patch: (disc, stored) => renamedTrack(disc, no, stored || title.trim() || ' ') }
       })
     },
-    /**
-      * Rename track modal
-      */
     showRenameDiscModal: function () {
+      if (discLocked()) return
       this.$refs['rename-disc'].show()
     },
-    /**
-      * Rename disc using netmdcli
-      */
-    renameDisc: function () {
-      return new Promise((resolve, reject) => {
-        let title = this.info.title
-        title = sanitizeName(title)
-        console.log(title)
-        let netmdcli = require('child_process').spawn(netmdcliPath, ['settitle', title])
-        netmdcli.on('close', (code) => {
-          console.log(`child process exited with code ${code}`)
-          this.readNetMd()
-          resolve()
-        })
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
-        })
-      })
-    },
-    /**
-      * Move track modal
-      */
     showMoveTrackModal: function (trackNo) {
+      if (discLocked()) return
       this.oldTrackPosition = trackNo
       this.$refs['move-track'].show()
     },
-    /**
-      * Move track using netmdcli
-      */
     moveTrack: function () {
-      return new Promise((resolve, reject) => {
-        let moveFrom = this.oldTrackPosition
-        let moveTo = this.newTrackPosition - 1
-        console.log('Moving track # ' + moveFrom + ' to #' + moveTo)
-        console.log(moveFrom + ' --> ' + moveTo)
-        let netmdcli = require('child_process').spawn(netmdcliPath, ['move', moveFrom, moveTo])
-        netmdcli.on('close', (code) => {
-          console.log(`child process exited with code ${code}`)
-          this.readNetMd()
-          resolve()
-        })
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
-        })
-      })
+      const from = this.oldTrackPosition
+      const to = Math.max(0, Math.min(this.tracks.length - 1, this.newTrackPosition - 1))
+      return this.moveWithGroups(from, to)
     },
-    /**
-      * Run an action on a track (play/pause/stop/skip)
-      */
+    // Move a track and keep the groups right: they're stored as track ranges
+    // that don't follow a move (src/renderer/groups.js afterTrackMoved).
+    // join: the group the track should end up in (null for none), or
+    // undefined to join whichever group it lands inside of.
+    moveWithGroups: async function (from, to, join) {
+      const groups = this.namedGroups()
+      let next
+      try {
+        next = afterTrackMoved(groups, this.tracks.length, from, to, join)
+      } catch (error) {
+        await this.$bvModal.msgBoxOk(error.message, { title: 'Can\'t move it there', centered: true })
+        return
+      }
+      const changedGroups = JSON.stringify(next) !== JSON.stringify(groups)
+      if (from === to && !changedGroups) return
+      await this.perform('Moving track ' + (from + 1), async engine => {
+        if (from !== to) await engine.moveTrack(from, to)
+        if (changedGroups && engine.setGroups) await engine.setGroups(next)
+      }, { log: { type: 'move', details: { from: from + 1, to: to + 1 } } })
+      this.selected = []
+    },
+    // ---- Drag to reorder ----------------------------------------------------
+    trackDragStart: function (no, event) {
+      if (discLocked()) { event.preventDefault(); return }
+      this.dragTrack = no
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-pmd-disc-track', String(no))
+    },
+    trackDragEnd: function () {
+      this.dragTrack = null
+      this.dropAt = null
+    },
+    trackDragOver: function (no, event) {
+      if (this.dragTrack === null) return
+      event.preventDefault()
+      const rect = event.currentTarget.getBoundingClientRect()
+      this.dropAt = { kind: 'track', no, after: event.clientY > rect.top + rect.height / 2 }
+    },
+    groupDragOver: function (row, event) {
+      if (this.dragTrack === null || !row.name) return
+      event.preventDefault()
+      this.dropAt = { kind: 'group', gIdx: row.gIdx }
+    },
+    trackDrop: function (event) {
+      event.preventDefault()
+      const from = this.dragTrack
+      const at = this.dropAt
+      this.trackDragEnd()
+      if (from === null || !at) return
+      let insertAt
+      let join
+      const groupOf = no => {
+        const group = this.groups.find(g => g.name && g.tracks.some(t => t.id === no))
+        return group ? group.name : null
+      }
+      if (at.kind === 'group') {
+        // The end of the group
+        const group = this.groups[at.gIdx]
+        insertAt = Math.max(...group.tracks.map(t => t.id)) + 1
+        join = group.name
+      } else {
+        insertAt = at.no + (at.after ? 1 : 0)
+        join = groupOf(at.no)
+      }
+      const to = from < insertAt ? insertAt - 1 : insertAt
+      this.moveWithGroups(from, to, join)
+    },
+    // Playback buttons. A failure here is logged, not shown in a dialog
     runAction: function (action, trackNo = 0) {
-      return new Promise((resolve, reject) => {
-        let netmdcli = require('child_process').spawn(netmdcliPath, [action, trackNo])
-        netmdcli.on('close', (code) => {
-          console.log(`child process exited with code ${code}`)
-          resolve()
-        })
-        netmdcli.on('error', (error) => {
-          console.log(`child process creating error with error ${error}`)
-          reject(error)
-        })
-      })
-    },
-    onShown () {
-      // Focus the cancel button when the overlay is showing
-      this.$refs.cancel.focus()
-    },
-    onHidden () {
-      // Focus the show button when the overlay is removed
-      this.$refs.show.focus()
+      return device.run(action, engine => engine.runAction(action, trackNo), { kind: 'control', guard: false, reread: false })
+        .catch(error => console.warn('Playback ' + action + ' failed:', errorText(error)))
     },
     IsJsonString: function (str) {
       try {
@@ -528,155 +871,127 @@ export default {
       }
       return true
     },
-    /**
-      * Download selected track from player and convert.
-      */
     downloadTracks: async function () {
-      // if button is clicked but nothing is selected, do nothing
       if (this.selected.length < 1) return
       bus.$emit('netmd-status', { isBusy: true })
-      // local copy of selected, otherwise this is undefined by the second iteration of the loop
-      var selectedTracks
-      var downloadPath = this.downloadDir
-      await new Promise(async (resolve, reject) => {
-        selectedTracks = JSON.parse(JSON.stringify(this.selected))
-        resolve()
-      })
-      // Check or Create temp directory
+      const selectedTracks = JSON.parse(JSON.stringify(this.selected))
+      // Disc and track titles are labels, not filesystem paths.
+      // eslint-disable-next-line no-control-regex
+      const safeName = name => String(name || 'Untitled').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '') || 'Untitled'
+      const downloadPath = this.info.title && this.info.title !== '<Untitled>'
+        ? path.join(this.downloadDir, safeName(this.info.title))
+        : this.downloadDir
+      let lastSaved = null
       try {
-        if (this.info.title !== '<Untitled>') {
-          downloadPath = this.downloadDir + this.info.title
-        }
-        ensureDirSync(this.downloadDir)
         ensureDirSync(downloadPath)
-        console.log('Download directory created')
-      } catch (err) {
-        // TODO: notify user could not create download dir
-        console.log('Could not create download directory')
-        console.error(err)
-      }
-
-      for (var i = 0, len = selectedTracks.length; i < len; i++) {
-        var trackno = selectedTracks[i].no + 1
-        console.log('Downloading track from device: ' + trackno)
-        if (selectedTracks.length === 1) {
+        for (const track of selectedTracks) {
+          const trackno = track.no + 1
           bus.$emit('netmd-status', { progress: 'Downloading track ' + trackno })
-        } else {
-          bus.$emit('netmd-status', { progress: 'Downloading track ' + trackno + ' of ' + selectedTracks.length })
-        }
-        const downloadFile = await this.fetchTrack(downloadPath, trackno, selectedTracks[i].name, selectedTracks[i].bitrate.trim())
-        // timeout to avoid python errors when pulling multiple tracks
-        await new Promise(async (resolve, reject) => setTimeout(resolve, 3000))
-
-        // convert to selected audio format
-        let promise = new Promise(async (resolve, reject) => {
-          if (downloadFile !== '' && this.downloadFormat !== 'RAW') {
-            let outputFile = downloadFile.toString().replace(downloadFile.split('.').pop(), this.downloadFormat.toLowerCase())
-            console.log('Converting downloadFile: ' + downloadFile + ' to ' + outputFile)
-            await convertAudio(downloadFile, outputFile, this.downloadFormat)
-            resolve((
-              del.sync([downloadFile], {force: true})))
+          const historyTitle = track.name.trim() || 'Track ' + trackno
+          try {
+            const downloadFile = await this.fetchTrack(downloadPath, trackno, safeName(track.name), track.format)
+            if (!downloadFile) throw new Error('Download failed')
+            lastSaved = downloadFile
+            if (downloadFile && this.downloadFormat !== 'RAW') {
+              const outputFile = downloadFile.slice(0, -path.extname(downloadFile).length) + '.' + this.downloadFormat.toLowerCase()
+              // ATRAC3 downloads already have a .wav extension. Decode to a
+              // separate file so ffmpeg never overwrites its own input.
+              const samePath = path.resolve(outputFile).toLowerCase() === path.resolve(downloadFile).toLowerCase()
+              const conversionFile = samePath ? outputFile + '.converted.' + this.downloadFormat.toLowerCase() : outputFile
+              await convertAudio(downloadFile, conversionFile, this.downloadFormat, this.downloadTags(track))
+              lastSaved = outputFile
+              if (samePath) {
+                await fs.move(conversionFile, outputFile, { overwrite: true })
+              } else {
+                del.sync([downloadFile], { force: true })
+              }
+            }
+            history().record('download', { title: historyTitle, ok: true })
+          } catch (error) {
+            history().record('download', { title: historyTitle, ok: false, error: errorText(error) })
+            throw error
           }
-        })
-        promise.finally()
+        }
+        // Show where they went, with the last file selected (Finder/Explorer)
+        if (lastSaved && store.get('openAfterDownload', true) !== false) {
+          try { require('electron').shell.showItemInFolder(lastSaved) } catch (error) { console.warn('Could not open the download folder:', error.message) }
+        }
+      } catch (error) {
+        console.error('Download failed:', error)
+        bus.$emit('netmd-status', { progress: 'Download failed', error: error.message || String(error) })
+      } finally {
+        bus.$emit('netmd-status', { progress: 'Idle', isBusy: false })
       }
-
-      this.readNetMd()
-      bus.$emit('netmd-status', { progress: 'Idle', isBusy: false })
     },
-    /**
-      * Fetch track from rh1
-      */
+    // Tags for a downloaded track: title and artist split back out of the disc
+    // title with the user's title format, album from its group (or the disc),
+    // album artist shared by most of that album's tracks
+    downloadTags: function (track) {
+      const format = store.get('titleFormat', '%title% - %artist%')
+      const group = this.groups.find(g => g.name && g.tracks.some(t => t.id === track.no))
+      const albumTracks = group ? this.tracks.filter(t => group.tracks.some(g => g.id === t.no)) : this.tracks
+      const artists = albumTracks.map(t => parseTrackTitle(format, t.name).artist).filter(Boolean)
+      const counts = {}
+      artists.forEach(a => { counts[a] = (counts[a] || 0) + 1 })
+      const [top] = Object.entries(counts).sort((a, b) => b[1] - a[1])
+      const albumArtist = top && top[1] > albumTracks.length / 2 ? top[0] : (artists.length ? 'Various Artists' : '')
+      const parsed = parseTrackTitle(format, track.name)
+      return {
+        title: parsed.title,
+        artist: parsed.artist || (albumArtist !== 'Various Artists' ? albumArtist : ''),
+        album: (group ? group.name : this.info.title || '').trim(),
+        albumArtist,
+        track: albumTracks.findIndex(t => t.no === track.no) + 1,
+        tracks: albumTracks.length
+      }
+    },
     fetchTrack: async function (downloadPath, trackNo, trackName, trackFormat) {
-      return new Promise(async (resolve, reject) => {
-        let extensions = {
-          'AT3': '.at3',
-          'AT3+': '.oma',
-          'LP2': '.at3',
-          'LP4': '.at3',
-          'LPCM': '.pcm',
-          'MP3': '.mp3',
-          'SP': '.aea'
-        }
-        let extension = extensions[trackFormat]
-        let downloadFile = downloadPath + path.sep
-        if (this.useSonicStageNos) {
-          downloadFile += `00${trackNo}`.slice(-3) + '-' + trackName + extension
-        } else {
-          downloadFile += trackName + extension
-        }
-        console.log('download file ' + downloadFile + ' track format: ' + trackFormat)
-        let mdcli
-        if (this.mode === 'himd') {
-          let dumpcmd = (trackFormat === 'MP3') ? 'dumpmp3' : 'dumpnonmp3'
-          mdcli = require('child_process').spawn(himdcliPath, [this.himdPath, dumpcmd, trackNo, downloadFile])
-        } else {
-          mdcli = require('child_process').spawn(netmdcliPath, ['-v', 'recv', trackNo, downloadFile])
-        }
-
-        mdcli.on('close', (code) => {
-          if (code === 0) {
-            console.log('Finished fetchtrack download of track ' + trackNo)
-            resolve(downloadFile)
-          } else {
-            console.log('cli error, returned ' + code)
-            reject(code)
-          }
-        })
-        mdcli.stdout.on('data', data => {
-          var message = data.toString()
-          if (message.match(/\d\d\.\d/)) {
-            bus.$emit('netmd-status', { progress: 'Downloading track ' + trackNo, progressPercent: message })
-          }
-        })
-      })
+      const extensions = {
+        AT3: '.at3',
+        ATRAC3: '.at3',
+        'AT3+': '.oma',
+        ATRAC3PLUS: '.oma',
+        LP2: '.at3',
+        LP4: '.at3',
+        LPCM: '.pcm',
+        PCM: '.pcm',
+        MP3: '.mp3',
+        SP: '.aea'
+      }
+      const extension = extensions[trackFormat] || '.aea'
+      const prefix = this.useSonicStageNos ? `00${trackNo}`.slice(-3) + '-' : ''
+      const downloadFile = path.join(downloadPath, prefix + trackName + extension)
+      const resolvedFile = await device.run('Downloading track ' + trackNo, (engine, tick) => engine.recvTrack(trackNo, downloadFile, (progressPercent) => {
+        tick()
+        bus.$emit('netmd-status', { progress: 'Downloading track ' + trackNo, progressPercent })
+      }, { factoryMode: this.factoryDownload }), { kind: 'download' })
+      return resolvedFile || downloadFile
     },
     showHelp: function () {
       bus.$emit('show-troubleshooter')
     },
-    /*
-     * Format free space into something human readable
-     * from: https://stackoverflow.com/questions/15900485/correct-way-to-convert-size-in-bytes-to-kb-mb-gb-in-javascript
-     */
     formatBytes: function (bytes, decimals = 2) {
       if (bytes === 0) return '0 Bytes'
-
       const k = 1024
       const dm = decimals < 0 ? 0 : decimals
       const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
-
       const i = Math.floor(Math.log(bytes) / Math.log(k))
-
       return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
     },
-    /*
-     * retry wrapper for connecting to MD devices
-     */
-    connectToDevice: async function (retries, timeout) {
-      for (var i = 0; i < retries; i++) {
-        this.progress = 'Connecting to ' + this.deviceName
-        this.communicating = true
-        try {
-          console.log('Connect to device, Try ' + (i + 1))
-          await this.readNetMd()
-          this.progress = 'Idle'
-          break
-        } catch (err) {
-          console.log(err)
-          await new Promise(async (resolve, reject) => setTimeout(resolve, timeout))
-        }
-      }
-      if (i === retries) {
-        // Feels like there should be a nicer way of resetting status if you roll off the end of the loop
-        this.deviceName = null
-        this.progress = 'Idle'
-      }
-      this.communicating = false
+    // Downloading works on the MZ-RH1/M200 and Hi-MD, and on other Sony/Aiwa
+    // portables when factory-mode downloads are switched on
+    updateDownloadable: function () {
+      const name = this.connectedName
+      this.download = /MZ-RH1|MZ-M200/i.test(name) || this.mode === 'himd' ||
+        (this.factoryDownload && this.mode === 'md' && this.mdEngine === 'netmd-js' && /^(Sony|Aiwa)/i.test(name))
+      this.downloadOffered = !this.download && this.mode === 'md' && this.mdEngine === 'netmd-js' && needsServiceModeDownload(name)
     },
-    /**
-      * Read-in config file
-      */
+    offerServiceModeDownload: function () {
+      bus.$emit('show-settings', { tab: 'Experiments', notice: { kind: 'download', recorder: this.connectedName } })
+    },
     readConfig: function () {
+      this.factoryDownload = store.get('factoryDownload', false) === true
+      this.$nextTick(() => this.updateDownloadable())
       if (store.has('downloadDir')) {
         this.downloadDir = store.get('downloadDir')
       }
@@ -690,8 +1005,14 @@ export default {
       if (store.has('mode')) {
         this.mode = store.get('mode')
       }
+      if (store.has('mdEngine')) {
+        this.mdEngine = store.get('mdEngine')
+      }
       if (store.has('himdPath')) {
         this.himdPath = store.get('himdPath')
+      }
+      if (store.has('himdAccessMode')) {
+        this.himdAccessMode = store.get('himdAccessMode')
       }
     }
   }

@@ -1,0 +1,191 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tailwind's preflight is disabled (Bootstrap's reboot is used for the modals),
+   so `border` would set a width with no style and draw nothing. Restore just the
+   border part of preflight inside the app shell, at zero specificity. */
+:where(.cyber-ui) *,
+:where(.cyber-ui) ::before,
+:where(.cyber-ui) ::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: theme('colors.slate.800');
+}
+
+@layer components {
+  .transport-btn {
+    @apply h-9 w-11 flex items-center justify-center skew-x-[-12deg] border border-cyan-500/20 bg-slate-900/60 text-slate-400 transition-colors;
+  }
+  .transport-btn:not(:disabled):hover {
+    @apply border-cyan-400/60 text-cyan-300 bg-cyan-500/10;
+  }
+
+  /* Transfer menu (header) */
+  .menu-h {
+    @apply text-[9px] font-black tracking-[0.25em] uppercase text-cyan-600;
+  }
+  .menu-row {
+    @apply w-full flex items-center gap-3 px-4 py-1.5 text-left transition-colors disabled:opacity-35 disabled:cursor-not-allowed enabled:hover:bg-cyan-500/10;
+  }
+  .menu-chip {
+    @apply py-1 text-[10px] font-black border border-slate-700 text-slate-400 transition-colors hover:text-white;
+  }
+  .menu-chip-on {
+    @apply border-cyan-400 bg-cyan-400/10 text-white;
+  }
+  .menu-e {
+    @apply px-1 text-[8px] font-black leading-[14px] border border-amber-500/50 text-amber-400;
+  }
+
+  /* Transfer progress (header): brushed bars with an arrowhead leading the fill */
+  .progress-key {
+    @apply w-10 text-[8px] font-black tracking-[0.2em] uppercase text-slate-500;
+  }
+  .progress-value {
+    @apply w-8 text-right text-[9px] text-slate-500 tabular-nums;
+  }
+  .progress-slot {
+    @apply relative bg-white/[0.04];
+  }
+  .progress-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: repeating-linear-gradient(115deg, rgb(var(--fill)) 0 3px, rgba(var(--fill), 0.6) 3px 5px);
+    box-shadow: 0 0 8px rgba(var(--fill), 0.5);
+  }
+  .progress-fill::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -6px;
+    width: 6px;
+    background: rgb(var(--fill));
+    clip-path: polygon(0 0, 100% 50%, 0 100%);
+    filter: drop-shadow(0 0 4px rgb(var(--fill)));
+  }
+  .progress-tipless::after {
+    display: none;
+  }
+  .progress-red {
+    --fill: 239, 68, 68;
+  }
+  .progress-cyan {
+    --fill: 34, 211, 238;
+  }
+
+  /* Settings window */
+  .settings-h {
+    @apply text-[10px] font-black tracking-[0.25em] uppercase text-cyan-500 mt-7 mb-2.5;
+  }
+  .settings-h:first-child {
+    @apply mt-0;
+  }
+  .settings-note {
+    @apply text-[11px] text-slate-500 leading-relaxed mt-2 mb-0;
+  }
+  .settings-note code,
+  .settings-callout code {
+    @apply text-cyan-300 bg-cyan-500/10 px-1;
+  }
+  .settings-callout {
+    @apply text-[11px] leading-relaxed text-slate-300 border-l-2 border-cyan-500/60 bg-cyan-500/[0.06] px-3 py-2.5 mt-3;
+  }
+  .settings-callout-danger {
+    @apply border-red-500/70 bg-red-500/[0.08] text-red-200;
+  }
+  .settings-path {
+    @apply flex-1 min-w-0 truncate text-[11px] text-slate-300 bg-black/50 border border-slate-800 px-3 py-2;
+  }
+  .settings-input {
+    @apply w-full text-[12px] text-white bg-black/50 border border-slate-700 px-3 py-2 outline-none focus:border-cyan-500;
+  }
+  .settings-btn {
+    @apply inline-flex items-center px-4 py-2 text-[10px] font-black tracking-wider uppercase border border-slate-700 bg-slate-900 text-slate-300 transition-colors whitespace-nowrap;
+  }
+  .settings-btn:hover {
+    @apply border-cyan-500/60 text-white;
+  }
+  .settings-btn-primary {
+    @apply border-cyan-300 bg-cyan-500 text-black;
+  }
+  .settings-btn-primary:hover {
+    @apply bg-white border-white text-black;
+  }
+}
+
+/* Custom scrollbar: invisible until the list is hovered, so it doesn't read as a stray line */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+.custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+/* Hex clip path */
+.clip-path-hex {
+  clip-path: polygon(5% 0, 95% 0, 100% 100%, 0% 100%);
+}
+
+/* Segmented progress bar segment glow */
+.segment-active {
+  box-shadow: 0 0 6px rgba(0, 255, 255, 0.4);
+}
+
+/* Transfer shimmer overlay */
+.transfer-shimmer {
+  background: linear-gradient(90deg, transparent 0%, rgba(0, 255, 255, 0.1) 50%, transparent 100%);
+  background-size: 200% 100%;
+  animation: shimmer-slide 1.5s ease-in-out infinite;
+}
+
+@keyframes shimmer-slide {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Pulse animation for storage bar during transfer */
+.animate-pulse-slow {
+  animation: pulse-slow 2s ease-in-out infinite;
+}
+
+@keyframes pulse-slow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+/* Grid background pattern */
+.bg-grid-pattern {
+  background-image:
+    linear-gradient(rgba(6, 182, 212, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(6, 182, 212, 0.03) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* App background: a soft light sheen fanning out from below the bottom-right corner */
+.bg-disc-sheen {
+  background: conic-gradient(from 250deg at 92% 135%,
+    transparent 0deg,
+    rgba(34, 211, 238, 0.14) 18deg,
+    rgba(255, 255, 255, 0.10) 26deg,
+    transparent 44deg,
+    transparent 120deg,
+    rgba(239, 68, 68, 0.10) 140deg,
+    transparent 160deg);
+  -webkit-mask-image: radial-gradient(circle at 92% 135%, transparent 18%, black 24%, black 70%, transparent 95%);
+  mask-image: radial-gradient(circle at 92% 135%, transparent 18%, black 24%, black 70%, transparent 95%);
+}
+
+/* Fine film grain so the dark gradients don't band */
+.bg-grain {
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
