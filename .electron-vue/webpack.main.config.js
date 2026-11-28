@@ -6,7 +6,7 @@ const path = require('path')
 const { dependencies } = require('../package.json')
 const webpack = require('webpack')
 
-const MinifyPlugin = require('babel-minify-webpack-plugin')
+const ESLintWebpackPlugin = require('eslint-webpack-plugin')
 
 let whiteListedModules = ['vue', 'bootstrap-vue']
 
@@ -15,21 +15,16 @@ let mainConfig = {
     main: path.join(__dirname, '../src/main/index.js')
   },
   externals: [
-    ...Object.keys(dependencies || {})
+    ...Object.keys(dependencies || {}),
+    // Deep imports of a dependency must stay external too, or webpack bundles a
+    // second copy (and instanceof against its error classes fails)
+    ({ request }, callback) => {
+      const dep = Object.keys(dependencies || {}).find(name => request.startsWith(name + '/'))
+      return dep ? callback(null, 'commonjs ' + request) : callback()
+    }
   ],
   module: {
     rules: [
-      {
-        test: /\.(js)$/,
-        enforce: 'pre',
-        exclude: /node_modules/,
-        use: {
-          loader: 'eslint-loader',
-          options: {
-            formatter: require('eslint-friendly-formatter')
-          }
-        }
-      },
       {
         test: /\.js$/,
         use: 'babel-loader',
@@ -41,17 +36,15 @@ let mainConfig = {
       }
     ]
   },
-  node: {
-    __dirname: process.env.NODE_ENV !== 'production',
-    __filename: process.env.NODE_ENV !== 'production'
-  },
   output: {
     filename: '[name].js',
     libraryTarget: 'commonjs2',
     path: path.join(__dirname, '../dist/electron')
   },
   plugins: [
-    new webpack.NoEmitOnErrorsPlugin()
+    new ESLintWebpackPlugin({
+      extensions: ['js']
+    })
   ],
   resolve: {
     alias: {
@@ -78,7 +71,6 @@ if (process.env.NODE_ENV !== 'production') {
  */
 if (process.env.NODE_ENV === 'production') {
   mainConfig.plugins.push(
-    new MinifyPlugin(),
     new webpack.DefinePlugin({
       'process.env.NODE_ENV': '"production"'
     })

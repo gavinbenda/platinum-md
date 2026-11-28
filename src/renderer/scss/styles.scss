@@ -1,3 +1,159 @@
 @import 'global.scss';
-@import 'node_modules/bootstrap/scss/bootstrap';
+// Bootstrap is only kept for bootstrap-vue's modals and form controls. Its
+// spacing (p-4, mb-2...), border (.border, .rounded) and shadow utilities are
+// left out on purpose: they share class names with Tailwind but use a different
+// scale and !important, so they silently overrode the whole Tailwind layout.
+// Text utilities are left out too: Bootstrap's .text-white is !important and
+// beat hover:text-black, leaving white icons on white hover backgrounds.
+@import 'node_modules/bootstrap/scss/functions';
+@import 'node_modules/bootstrap/scss/variables';
+@import 'node_modules/bootstrap/scss/mixins';
+@import 'node_modules/bootstrap/scss/root';
+@import 'node_modules/bootstrap/scss/reboot';
+@import 'node_modules/bootstrap/scss/type';
+@import 'node_modules/bootstrap/scss/grid';
+@import 'node_modules/bootstrap/scss/tables';
+@import 'node_modules/bootstrap/scss/forms';
+@import 'node_modules/bootstrap/scss/buttons';
+@import 'node_modules/bootstrap/scss/transitions';
+@import 'node_modules/bootstrap/scss/dropdown';
+@import 'node_modules/bootstrap/scss/button-group';
+@import 'node_modules/bootstrap/scss/input-group';
+@import 'node_modules/bootstrap/scss/custom-forms';
+@import 'node_modules/bootstrap/scss/nav';
+@import 'node_modules/bootstrap/scss/card';
+@import 'node_modules/bootstrap/scss/badge';
+@import 'node_modules/bootstrap/scss/alert';
+@import 'node_modules/bootstrap/scss/close';
+@import 'node_modules/bootstrap/scss/modal';
+@import 'node_modules/bootstrap/scss/tooltip';
+@import 'node_modules/bootstrap/scss/spinners';
+@import 'node_modules/bootstrap/scss/utilities/align';
+@import 'node_modules/bootstrap/scss/utilities/display';
+@import 'node_modules/bootstrap/scss/utilities/flex';
+@import 'node_modules/bootstrap/scss/utilities/position';
+@import 'node_modules/bootstrap/scss/utilities/screenreaders';
 @import 'node_modules/bootstrap-vue/src/index.scss';
+
+// :where() keeps this reset at element-level specificity, so Tailwind colour
+// classes on a button (bg-cyan-500, text-black, hover:...) still win. Without it
+// every button lost its background and hover:bg-white became white-on-white.
+:where(.cyber-ui) button {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  // Width 0 but style solid, so a Tailwind `border` class on a button draws
+  border-width: 0;
+  border-style: solid;
+  border-radius: 0;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+}
+
+:where(.cyber-ui) button:focus {
+  outline: none;
+}
+
+// Dark theme for every bootstrap-vue modal (settings, rename, move, edit track,
+// confirmations) so they match the app shell instead of stock white Bootstrap.
+.modal-backdrop.show {
+  opacity: 0.75;
+}
+
+.modal-content {
+  background: #060a14;
+  color: #e2e8f0;
+  border: 1px solid rgba(6, 182, 212, 0.25);
+  border-radius: 0;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.modal-header,
+.modal-footer {
+  border-color: rgba(6, 182, 212, 0.12);
+}
+
+.modal-title {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+  color: #22d3ee;
+}
+
+.modal-header .close {
+  color: #94a3b8;
+  text-shadow: none;
+  opacity: 1;
+
+  &:hover {
+    color: #fff;
+  }
+}
+
+.modal-content .form-control {
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid #334155;
+  border-radius: 0;
+  color: #fff;
+  font-size: 12px;
+
+  &:focus {
+    border-color: #06b6d4;
+    box-shadow: none;
+  }
+}
+
+.modal-content label {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.modal-footer .btn {
+  border-radius: 0;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.5rem 1.25rem;
+}
+
+.modal-footer .btn-secondary {
+  background: #0f172a;
+  border-color: #334155;
+  color: #cbd5e1;
+
+  &:hover {
+    border-color: #06b6d4;
+    color: #fff;
+  }
+}
+
+.modal-footer .btn-primary {
+  background: #06b6d4;
+  border-color: #67e8f9;
+  color: #000;
+
+  &:hover {
+    background: #fff;
+    border-color: #fff;
+  }
+}
+
+.modal-footer .btn-danger {
+  background: #ef4444;
+  border-color: #fca5a5;
+  color: #000;
+
+  &:hover {
+    background: #fff;
+    border-color: #fff;
+  }
+}
+
+.settings-shell {
+  overflow: hidden;
+}

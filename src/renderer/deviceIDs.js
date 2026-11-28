@@ -68,3 +68,55 @@ export const sharpPids = {
   0x9013: 'Sharp IM-DR400/DR410',
   0x9014: 'Sharp IM-DR80/DR420/DR580 or Kenwood DMC-S9NET'
 }
+
+// Which recorder is this USB device? NetMD models come from netmd-js's own
+// table (about 70 Sony, Sharp, Panasonic, Aiwa and Kenwood units), so anything
+// the engine can talk to is also auto-detected when it's plugged in. Hi-MD
+// mode product IDs aren't in that table and come from sonyHiMDPids above.
+// Returns { mode: 'md' | 'himd', name } or null.
+let netmdDevices = null
+export function identifyDevice (vendorId, productId) {
+  if (vendorId === sonyVid && productId in sonyHiMDPids) {
+    return { mode: 'himd', name: sonyHiMDPids[productId] }
+  }
+  if (!netmdDevices) {
+    try {
+      netmdDevices = require('netmd-js/dist/netmd').DevicesIds
+    } catch (error) {
+      netmdDevices = []
+    }
+  }
+  const known = netmdDevices.find(device => device.vendorId === vendorId && device.deviceId === productId)
+  if (known) return { mode: 'md', name: known.name }
+  // Older entries kept for anything netmd-js doesn't list
+  if (vendorId === sonyVid && productId in sonyMDPids) return { mode: 'md', name: sonyMDPids[productId] }
+  if (vendorId === sharpVid && productId in sharpPids) return { mode: 'md', name: sharpPids[productId] }
+  return null
+}
+
+// Manufacturer by USB vendor ID, for the Settings > Help device list. Reading
+// the manufacturer string would mean opening every USB device on the machine.
+const VENDOR_NAMES = {
+  0x054c: 'Sony',
+  0x04dd: 'Sharp',
+  0x04da: 'Panasonic',
+  0x0b28: 'Kenwood',
+  0x0411: 'Buffalo'
+}
+// Sony/Aiwa portables that can't send tracks back with the standard NetMD
+// command (only the MZ-RH1 and M200 can), but can through their service mode
+// (Settings > Experiments > Download from other recorders). Decks, the PC
+// and Walkman units and other makes aren't offered it.
+export function needsServiceModeDownload (name) {
+  return /^(Sony|Aiwa)\b/i.test(name || '') && !/RH1\b|M200|LAM|CMT|MDS|DS-HMD|PCGA|NW-|PCLK/i.test(name)
+}
+
+// Candidates for Faster SP (netmd-exploits): Sony/Aiwa portables that aren't
+// Hi-MD units. Type-S chips get the speed-up; others transfer as usual.
+export function fasterSpCandidate (name) {
+  return needsServiceModeDownload(name) && !/NH\d|RH\d|DH10/i.test(name)
+}
+
+export function vendorName (vendorId) {
+  return VENDOR_NAMES[vendorId] || ''
+}

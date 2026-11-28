@@ -1,0 +1,222 @@
+{
+ "id": "eesK3_f3SLa0sPfca3B8t4oTMn8-",
+ "sectors": 121973,
+ "offset-count": 6,
+ "releases": [
+  {
+   "id": "e850e50c-a7db-46ba-ab13-0d4735175093",
+   "title": "Dark Side of the Moon",
+   "date": "1999-11-01",
+   "country": "DE",
+   "artist-credit": [
+    {
+     "joinphrase": "",
+     "name": "Dune",
+     "artist": {
+      "type": "Group",
+      "name": "Dune",
+      "sort-name": "Dune",
+      "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+      "disambiguation": "German happy hardcore/progressive trance band",
+      "country": "DE",
+      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+     }
+    }
+   ],
+   "cover-art-archive": {
+    "darkened": false,
+    "count": 0,
+    "front": false,
+    "artwork": false,
+    "back": false
+   },
+   "media": [
+    {
+     "id": "12802e82-9042-3de0-a6f9-e823f70b8d4a",
+     "format-id": "9712d52a-4509-3d4b-a1a2-67c88c643e31",
+     "tracks": [
+      {
+       "recording": {
+        "title": "Dark Side of the Moon (radio mix)",
+        "length": 190774
+       },
+       "number": "1",
+       "title": "Dark Side of the Moon (radio mix)",
+       "artist-credit": [
+        {
+         "name": "Dune",
+         "joinphrase": "",
+         "artist": {
+          "type": "Group",
+          "name": "Dune",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "sort-name": "Dune",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+          "country": "DE",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+         }
+        }
+       ],
+       "length": 192413,
+       "position": 1
+      },
+      {
+       "title": "Dark Side of the Moon (12\" mix)",
+       "artist-credit": [
+        {
+         "artist": {
+          "name": "Dune",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "country": "DE",
+          "sort-name": "Dune",
+          "type": "Group"
+         },
+         "name": "Dune",
+         "joinphrase": ""
+        }
+       ],
+       "recording": {
+        "title": "Dark Side of the Moon (12\" mix)",
+        "length": 307346
+       },
+       "number": "2",
+       "position": 2,
+       "length": 307346
+      },
+      {
+       "artist-credit": [
+        {
+         "joinphrase": "",
+         "name": "Dune",
+         "artist": {
+          "type": "Group",
+          "name": "Dune",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "country": "DE",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+          "sort-name": "Dune"
+         }
+        }
+       ],
+       "title": "Dark Side of the Moon (piano mix)",
+       "number": "3",
+       "recording": {
+        "title": "Dark Side of the Moon (piano mix)",
+        "length": 304853
+       },
+       "position": 3,
+       "length": 304853
+      },
+      {
+       "title": "Dark Side of the Moon (electro mix)",
+       "artist-credit": [
+        {
+         "joinphrase": "",
+         "name": "Dune",
+         "artist": {
+          "type": "Group",
+          "country": "DE",
+          "sort-name": "Dune",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+          "name": "Dune"
+         }
+        }
+       ],
+       "number": "4",
+       "recording": {
+        "title": "Dark Side of the Moon (electro mix)",
+        "length": 281640
+       },
+       "position": 4,
+       "length": 281640
+      },
+      {
+       "position": 5,
+       "length": 341666,
+       "artist-credit": [
+        {
+         "name": "Dune",
+         "joinphrase": "",
+         "artist": {
+          "type": "Group",
+          "name": "Dune",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "country": "DE",
+          "sort-name": "Dune",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967"
+         }
+        }
+       ],
+       "title": "Dark Side of the Moon (vocoder mix)",
+       "number": "5",
+       "recording": {
+        "title": "Dark Side of the Moon (vocoder mix)",
+        "length": 341666
+       }
+      },
+      {
+       "position": 6,
+       "length": 196386,
+       "artist-credit": [
+        {
+         "artist": {
+          "type": "Group",
+          "sort-name": "Dune",
+          "disambiguation": "German happy hardcore/progressive trance band",
+          "country": "DE",
+          "id": "e497aa76-e7de-4845-a4b7-e27bb9fc9967",
+          "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+          "name": "Dune"
+         },
+         "name": "Dune",
+         "joinphrase": ""
+        }
+       ],
+       "title": "Dark Side of the Moon (video mix)",
+       "number": "6",
+       "recording": {
+        "title": "Dark Side of the Moon (video mix)",
+        "length": 196386
+       }
+      }
+     ],
+     "format": "CD",
+     "position": 1,
+     "track-offset": 0,
+     "discs": [
+      {
+       "offsets": [
+        150,
+        14581,
+        37632,
+        60496,
+        81619,
+        107244
+       ],
+       "id": "eesK3_f3SLa0sPfca3B8t4oTMn8-",
+       "sectors": 121973,
+       "offset-count": 6
+      }
+     ],
+     "track-count": 6,
+     "title": ""
+    }
+   ],
+   "status": "Official"
+  }
+ ],
+ "offsets": [
+  150,
+  14581,
+  37632,
+  60496,
+  81619,
+  107244
+ ]
+}

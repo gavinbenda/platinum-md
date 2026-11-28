@@ -1,0 +1,171 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  # Our own audio-only, LGPL ffmpeg (scripts/build-ffmpeg.sh), one per target.
+  # Cached on the script's hash, so it only rebuilds when the script changes.
+  ffmpeg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: mac-arm64
+            os: macos-latest
+          - target: mac-x64
+            os: macos-latest
+          - target: linux-x64
+            os: ubuntu-latest
+            # An older glibc so the AppImage runs on older distributions
+            container: ubuntu:20.04
+          - target: win-x64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          SUDO=$(command -v sudo || true)
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq build-essential curl xz-utils pkg-config perl ${{ matrix.target == 'win-x64' && 'mingw-w64' || '' }}
+
+      - name: Restore cached build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: resources/ffmpeg/${{ matrix.target }}
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg.sh ${{ matrix.target }} "$RUNNER_TEMP/ffmpeg-build"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: resources/ffmpeg/${{ matrix.target }}/
+          if-no-files-found: error
+
+  build:
+    needs: ffmpeg
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --mac --x64 --arm64
+          - os: ubuntu-latest
+            args: --linux
+          - os: windows-latest
+            args: --win
+
+    runs-on: ${{ matrix.os }}
+
+    env:
+      # macOS signing and notarization. With these secrets unset the build is
+      # unsigned (and macOS auto-update falls back to a download link):
+      #   MAC_CERT_P12_BASE64   Developer ID Application certificate, base64 .p12
+      #   MAC_CERT_PASSWORD     its export password
+      #   APPLE_API_KEY_P8      App Store Connect API key (.p8 contents)
+      #   APPLE_API_KEY_ID      its key ID
+      #   APPLE_API_ISSUER      its issuer ID
+      CSC_LINK: ${{ secrets.MAC_CERT_P12_BASE64 }}
+      CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+      CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CERT_P12_BASE64 != '' }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --network-timeout 300000
+
+      - name: Fetch the ffmpeg builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ffmpeg-*
+          path: ffmpeg-artifacts
+
+      - name: Put ffmpeg where electron-builder expects it
+        shell: bash
+        run: |
+          for dir in ffmpeg-artifacts/ffmpeg-*; do
+            target="${dir##*/ffmpeg-}"
+            mkdir -p "resources/ffmpeg/$target"
+            cp -R "$dir/." "resources/ffmpeg/$target/"
+          done
+          # Artifacts don't keep the executable bit
+          chmod +x resources/ffmpeg/*/ffmpeg* || true
+          ls -R resources/ffmpeg
+
+      - name: Compile main and renderer bundles
+        run: node .electron-vue/build.js
+
+      - name: Write the notarization API key
+        if: runner.os == 'macOS' && env.APPLE_API_KEY_ID != ''
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          echo "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+
+      - name: Package with electron-builder
+        run: npx electron-builder ${{ matrix.args }} --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: platinum-md-${{ runner.os }}
+          path: |
+            build/*.dmg
+            build/*.zip
+            build/*.exe
+            build/*.AppImage
+            build/*.deb
+            build/*.blockmap
+            build/latest*.yml
+          if-no-files-found: error
+
+  release:
+    # Attach the installers to a draft GitHub release when building from a tag.
+    # The latest*.yml files and blockmaps are what auto-update reads; the app
+    # only sees the release once the draft is published.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: artifacts/*

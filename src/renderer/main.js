@@ -1,3 +1,4 @@
+import './electron-remote-compat'
 import Vue from 'vue'
 import axios from 'axios'
 
@@ -8,6 +9,8 @@ import store from './store'
 import BootstrapVue from 'bootstrap-vue'
 import Clipboard from 'v-clipboard'
 
+import './css/tailwind.css'
+import '@fortawesome/fontawesome-free/css/all.min.css'
 import './scss/styles.scss'
 
 import { library } from '@fortawesome/fontawesome-svg-core'
@@ -24,18 +27,17 @@ Vue.use(BootstrapVue)
 /* eslint-disable no-unused-vars */
 Vue.use(Clipboard)
 
-if (!process.env.IS_WEB) Vue.use(require('vue-electron'))
 Vue.http = Vue.prototype.$http = axios
 Vue.config.productionTip = false
 
 // register global filter
 Vue.filter('timeFormat', function (duration) {
   // Hours, minutes and seconds
-  var hrs = ~~(duration / 3600)
-  var mins = ~~((duration % 3600) / 60)
-  var secs = ~~duration % 60
+  const hrs = ~~(duration / 3600)
+  const mins = ~~((duration % 3600) / 60)
+  const secs = ~~duration % 60
   // Output like "1:01" or "4:03:59" or "123:03:59"
-  var ret = ''
+  let ret = ''
   if (hrs > 0) {
     ret += '' + hrs + ':' + (mins < 10 ? '0' : '')
   }

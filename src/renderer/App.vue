@@ -1,5 +1,5 @@
 <template>
-  <div id="app">
+  <div id="app" class="bg-[#020617] min-h-screen">
     <router-view></router-view>
   </div>
 </template>
