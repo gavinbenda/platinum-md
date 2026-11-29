@@ -136,7 +136,8 @@
     },
     "deb": {
       "artifactName": "Platinum-MD-${version}-linux.${ext}"
-    }
+    },
+    "afterPack": "scripts/adhoc-sign.js"
   },
   "dependencies": {
     "@electron/remote": "^2.1.2",
