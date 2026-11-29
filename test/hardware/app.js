@@ -1,4 +1,5 @@
-// Starts the dev app with remote debugging and drives its window over the
+// Starts the dev app (or, with PMD_APP=<path to an installed app's executable>,
+// that copy: a release build as downloaded) with remote debugging and drives its window over the
 // Chrome DevTools protocol: page(fn, ...args) runs fn inside the window (with
 // the test helpers from page-helpers.js as its first argument) and returns
 // its result. The main process's output is kept, for checks on it.
@@ -10,6 +11,7 @@ const WebSocket = require('ws')
 
 const PORT = 9229 + 4 // away from the dev app's usual 9223 and node's 9229
 const ROOT = path.join(__dirname, '..', '..')
+const APP = process.env.PMD_APP
 const HELPERS = fs.readFileSync(path.join(__dirname, 'page-helpers.js'), 'utf8')
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -26,7 +28,9 @@ function targets () {
 
 async function launch ({ log = () => {} } = {}) {
   const output = []
-  const child = spawn('npm', ['run', 'dev', '--', `--remote-debugging-port=${PORT}`], { cwd: ROOT, env: process.env })
+  const child = APP
+    ? spawn(APP, [`--remote-debugging-port=${PORT}`], { cwd: ROOT, env: process.env })
+    : spawn('npm', ['run', 'dev', '--', `--remote-debugging-port=${PORT}`], { cwd: ROOT, env: process.env })
   const collect = data => {
     for (const line of String(data).split('\n')) if (line.trim()) output.push(line)
   }
@@ -40,7 +44,7 @@ async function launch ({ log = () => {} } = {}) {
   async function connect () {
     for (let i = 0; i < 180; i++) {
       try {
-        const page = (await targets()).find(t => t.type === 'page' && t.url.startsWith('http://localhost:9080'))
+        const page = (await targets()).find(t => t.type === 'page' && t.url.startsWith(APP ? 'file://' : 'http://localhost:9080'))
         if (page) {
           ws = new WebSocket(page.webSocketDebuggerUrl)
           await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject) })
@@ -83,7 +87,7 @@ async function launch ({ log = () => {} } = {}) {
 
   async function ready () {
     for (let i = 0; i < 120; i++) {
-      const ok = await evaluate('(() => { const r = document.querySelector("#app"); return !!(r && r.__vue__ && window.__pmdBus) })()').catch(() => false)
+      const ok = await evaluate('(() => { const r = document.querySelector("#app"); return !!(r && r.__vue__ && (window.__pmdBus || ' + !!APP + ')) })()').catch(() => false)
       if (ok) return
       await sleep(1000)
     }
@@ -99,7 +103,7 @@ async function launch ({ log = () => {} } = {}) {
     for (let i = 0; i < 15 && !output.some(l => /\[main\] closing:/.test(l)); i++) await sleep(500)
     try { ws.close() } catch (error) { /* ignore */ }
     child.kill()
-    spawn('pkill', ['-f', 'dist/electron/main.js'])
+    if (!APP) spawn('pkill', ['-f', 'dist/electron/main.js'])
   }
 
   return {

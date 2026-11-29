@@ -86,8 +86,12 @@ window.__hw = window.__hw || (() => {
     // The last transfer error the file panel reported (it doesn't throw)
     transferError: null
   }
-  window.__pmdBus.$on('netmd-status', data => {
-    if (data.eventType === 'transfer-error') h.transferError = data.error || 'failed'
-  })
+  // Only development builds put the bus on window: a release build's errors
+  // still show up as failed tracks
+  if (window.__pmdBus) {
+    window.__pmdBus.$on('netmd-status', data => {
+      if (data.eventType === 'transfer-error') h.transferError = data.error || 'failed'
+    })
+  }
   return h
 })()
