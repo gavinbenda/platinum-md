@@ -14,17 +14,23 @@ function pcmOf (wav) {
   if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') throw new Error('Not a WAV file')
   let channels = 0
   let bits = 0
+  let sampleRate = 0
+  let format = 0
   for (let offset = 12; offset + 8 <= wav.length;) {
     const id = wav.toString('ascii', offset, offset + 4)
     const size = wav.readUInt32LE(offset + 4)
     const start = offset + 8
+    if (start + size > wav.length) throw new Error('Truncated WAV chunk')
     if (id === 'fmt ') {
+      if (size < 16) throw new Error('Truncated WAV format')
+      format = wav.readUInt16LE(start)
+      sampleRate = wav.readUInt32LE(start + 4)
       channels = wav.readUInt16LE(start + 2)
       bits = wav.readUInt16LE(start + 14)
     } else if (id === 'data') {
       if (channels !== 2 || bits !== 16) throw new Error('Expected 16-bit stereo WAV')
-      const end = Math.min(wav.length, start + size)
-      const bytes = (end - start) - ((end - start) % 4)
+      if (sampleRate !== 44100 || format !== 1 || size % 4) throw new Error('Expected aligned 44.1 kHz PCM')
+      const bytes = size
       // Copy so the Int16Array is aligned
       const copy = Buffer.from(wav.subarray(start, start + bytes))
       return new Int16Array(copy.buffer, copy.byteOffset, bytes / 2)
@@ -34,18 +40,26 @@ function pcmOf (wav) {
   throw new Error('WAV has no audio data')
 }
 
-parentPort.once('message', async ({ files, kbps }) => {
+parentPort.once('message', async ({ files, kbps, encoder: selectedEncoder }) => {
   let encoder = null
   try {
-    const { createAtrac3 } = await import('./atrac3.mjs')
-    const atrac3 = await createAtrac3()
-    encoder = atrac3.createEncoder(kbps, 2)
+    if (selectedEncoder === 'kai-h') {
+      const { createAtrac3 } = await import('./atrac3.mjs')
+      const codec = await createAtrac3()
+      encoder = codec.createEncoder(kbps, 2)
+    } else {
+      const { createStereoStream } = require('./platinum-atrac')
+      encoder = await createStereoStream(kbps)
+    }
     const pieces = []
     const trackSamples = []
     for (const file of files) {
       const pcm = pcmOf(fs.readFileSync(file))
       trackSamples.push(pcm.length / 2)
-      pieces.push(Buffer.from(encoder.write(pcm)))
+      // Bound the encoder input allocation without flushing at track boundaries.
+      for (let start = 0; start < pcm.length; start += 131072) {
+        pieces.push(Buffer.from(encoder.write(pcm.subarray(start, start + 131072))))
+      }
     }
     pieces.push(Buffer.from(encoder.finish()))
     const all = Buffer.concat(pieces)

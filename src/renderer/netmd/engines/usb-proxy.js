@@ -1,9 +1,6 @@
-// Hi-MD Direct USB on macOS, part 3: a stand-in USB device for himd-js whose
-// transfers are carried out by the root helper (resources/himd-usb-helper.js).
-// It implements just the WebUSB calls himd-js and node-mass-storage make:
-// claim/release, bulk in/out, control in, clear-halt, reset, close, and the
-// vendorId/productId/configuration they read. Plain CommonJS, tested in
-// test/himd/usb-proxy.test.js against a fake helper.
+// The root helper owns the driver handoff only. Open the native USB
+// interface in the user's session, then release it before reattaching.
+const openNative = require('../../../../resources/himd-native')
 const net = require('net')
 
 function encode (header, body = Buffer.alloc(0)) {
@@ -72,53 +69,24 @@ function connectHelper ({ socketPath, token }) {
   })
 }
 
-const dataView = body => new DataView(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength))
-const toBuffer = data => {
-  if (Buffer.isBuffer(data)) return data
-  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-  return Buffer.from(data)
-}
-
-class ProxyUSBDevice {
-  constructor (client, info) {
-    this.client = client
-    this.vendorId = info.vendorId
-    this.productId = info.productId
-    this.productName = info.productName
-    this.configuration = info.configuration
-    this.opened = true
-  }
-
-  static async open (client) {
+const ProxyUSBDevice = {
+  async open (client) {
     const { result } = await client.call('open')
-    return new ProxyUSBDevice(client, result)
-  }
-
-  async open () { /* opened by the helper */ }
-  async selectConfiguration () { /* the helper keeps the active one */ }
-  async claimInterface (number) { await this.client.call('claimInterface', { number }) }
-  async releaseInterface (number) { await this.client.call('releaseInterface', { number }) }
-  async reset () { await this.client.call('reset') }
-  async clearHalt (direction, endpoint) { await this.client.call('clearHalt', { direction, endpoint }) }
-
-  async transferOut (endpoint, data) {
-    const { result } = await this.client.call('transferOut', { endpoint }, toBuffer(data))
-    return result
-  }
-
-  async transferIn (endpoint, length) {
-    const { result, body } = await this.client.call('transferIn', { endpoint, length })
-    return { status: result.status, data: dataView(body) }
-  }
-
-  async controlTransferIn (setup, length) {
-    const { result, body } = await this.client.call('controlTransferIn', { setup, length })
-    return { status: result.status, data: dataView(body) }
-  }
-
-  async close () {
-    this.opened = false
-    await this.client.call('close').catch(() => {})
+    try {
+      const native = await openNative(result.productId, result.productName)
+      return {
+        ...native,
+        opened: true,
+        async close () {
+          if (!this.opened) return
+          this.opened = false
+          try { await native.close() } finally { await client.call('close') }
+        }
+      }
+    } catch (error) {
+      await client.call('close').catch(() => {})
+      throw error
+    }
   }
 }
 

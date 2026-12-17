@@ -1,6 +1,15 @@
 <template>
   <section class="bg-[#04060c]/[0.78] border border-cyan-500/10 flex flex-col relative overflow-hidden backdrop-blur-md">
 
+    <b-modal v-model="waitingForSpDisc" centered hide-header-close no-close-on-backdrop no-close-on-esc
+             title="Waiting for SP track marks">
+      <p>The recording is complete. Once the N910 is idle, eject and reinsert the same disc. Keep the USB cable connected.</p>
+      <p>Platinum-MD will check the marks and name the tracks automatically.</p>
+      <template #modal-footer>
+        <button class="btn btn-secondary" @click="stopRequested = true">Stop here</button>
+      </template>
+    </b-modal>
+
     <!-- Header: album-style, like a music app (cover, album, artist · year · length) -->
     <div class="h-[88px] shrink-0 px-4 flex items-center justify-between gap-4 border-b border-cyan-500/10 bg-black/40 relative z-30">
       <div class="flex gap-4 items-center min-w-0">
@@ -236,10 +245,12 @@
 
 <script>
 import bus from '@/bus'
-import { encodeAtrac3, encodeAtrac3Stream } from '@/atracdenc'
-import { convertAudio, ensureDirSync, stripID3 } from '@/common'
+import { beginBatch } from '@/device/batch'
+import { encodeAtrac3, encodeAtrac3Stream, encodeHiMdAtrac3plus } from '@/atracdenc'
+import { convertAudio, stripID3 } from '@/common'
 import { device, discLocked } from '@/device'
-import { atrac3TrackFrames } from '@/gapless'
+import { wantsSpAlbum, joinAlbum, waitForSpMarks } from '@/spAlbum'
+import { atrac3TrackFrames, savedLpEncoder, supportsGaplessLp } from '@/gapless'
 import { history } from '@/history'
 import { planFit } from '@/discspace'
 import { formatTrackTitle, suggestedDiscName } from '@/titles'
@@ -248,7 +259,6 @@ import { SOURCES, fetchTrack } from '@/sources'
 import os from 'os'
 import path from 'path'
 const fs = require('fs-extra')
-const del = require('del')
 const readChunk = require('read-chunk')
 const fileType = require('file-type')
 const mm = require('music-metadata')
@@ -282,7 +292,9 @@ export default {
       isTransferring: false,
       // This panel's own transfer is running, and Stop was pressed
       uploading: false,
+      waitingForSpDisc: false,
       stopRequested: false,
+      batch: null,
       // Reordered by hand (new files then go on the end), folders added by
       // drag-and-drop beyond the opened one, and the row being dragged
       manualOrder: false,
@@ -312,6 +324,7 @@ export default {
       config: {},
       conversionMode: 'SP',
       atracEncoder: 'atrac-encoder',
+      gaplessSpAlbum: false,
       gaplessSP: false,
       albumArt: '',
       albumArtRank: -1,
@@ -322,7 +335,7 @@ export default {
       // In-place editing of a row's title or artist: { file, field } and its text
       editing: null,
       editingValue: '',
-      tempDirectory: 'pmd-temp',
+      tempDirectory: null,
       mode: 'md',
       mdEngine: 'netmd-js',
       himdPath: '',
@@ -356,7 +369,10 @@ export default {
     this.onWindowDrop = event => {
       event.preventDefault()
       this.dropActive = false
-      const paths = Array.from((event.dataTransfer && event.dataTransfer.files) || []).map(file => file.path).filter(Boolean)
+      const paths = Array.from((event.dataTransfer && event.dataTransfer.files) || []).map(file => {
+        const { webUtils } = require('electron')
+        return webUtils ? webUtils.getPathForFile(file) : file.path
+      }).filter(Boolean)
       if (paths.length) this.addPaths(paths)
     }
     window.addEventListener('dragover', this.onWindowDragOver)
@@ -392,9 +408,6 @@ export default {
       }
       if ('discFreeSeconds' in data) {
         this.discFreeSeconds = data.discFreeSeconds
-      }
-      if ('freeSpace' in data) {
-        this.freeSpace = data.freeSpace
       }
       if ('progressPercent' in data) {
         this.transferProgress = parseInt(data.progressPercent) || 0
@@ -841,7 +854,7 @@ export default {
     // (a CD track read, a Plex track downloaded): src/renderer/sources
     fetchSource: function (file) {
       return fetchTrack(file, {
-        tempDir: path.join(os.tmpdir(), this.tempDirectory),
+        tempDir: this.tempDirectory,
         dir: this.dir,
         progress: (label, percent) => bus.$emit('netmd-status', { progress: label, progressPercent: percent }),
         record: (type, details) => history().record(type, details)
@@ -965,43 +978,58 @@ export default {
       // Send in list order (the order shown, and the one the space check uses)
       this.selected = this.queue
       if (discLocked()) return
+      const expectedDisc = device.state.disc
       if (!(await this.confirmFit())) return
+      const spAlbum = wantsSpAlbum(this.mode, this.conversionMode, this.gaplessSpAlbum, this.selected.length)
+      if (spAlbum) {
+        if (!expectedDisc || expectedDisc.tracks.length || this.transferTarget) {
+          await this.$bvModal.msgBoxOk('Use a blank standard MD without groups, or turn off Gapless SP in MD settings.')
+          return
+        }
+        const ok = await this.$bvModal.msgBoxConfirm(
+          'Record ' + this.selected.length + ' songs as one track and edit the disc table of contents to split them? Use a spare blank MD. An interrupted edit can make the disc unreadable. Keep the MZ-N910 connected and powered until finished.',
+          { title: 'Experimental gapless SP', okTitle: 'Record and split', cancelTitle: 'Cancel', centered: true })
+        if (!ok) return
+      }
+      const batch = beginBatch()
+      if (!batch) return
+      this.batch = batch
+      this.expectedDisc = expectedDisc
       this.uploading = true
       this.stopRequested = false
       let sent = 0
       bus.$emit('transfer-start', { total: this.selected.length })
       bus.$emit('netmd-status', { isBusy: true, progress: 'Preparing transfer', progressPercent: 0 })
       // Gapless LP2/LP4: encode the whole selection as one stream first, then
-      // send the pieces (bundled encoder only; it has the streaming mode)
+      // send the pieces with the selected streaming encoder
       const gaplessLp = this.mode === 'md' && ['LP2', 'LP4'].includes(this.conversionMode) &&
-        this.gaplessSP === true && this.atracEncoder === 'atrac-encoder' && this.selected.length > 1
+        this.gaplessSP === true && supportsGaplessLp(this.atracEncoder) && this.selected.length > 1
       let prepared = null
+      let encodingFailure = null
       let offerName = false
       try {
-        if (gaplessLp) {
-          ensureDirSync(path.join(os.tmpdir(), this.tempDirectory))
+        this.tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-'))
+        if (spAlbum) {
+          await this.sendSpAlbum(this.selected.slice())
+          sent = this.selected.length
+        } else if (gaplessLp) {
           prepared = await this.prepareGaplessLp(this.selected, this.conversionMode)
         }
-        for (let i = 0, len = this.selected.length; i < len; i++) {
-          if (this.stopRequested) break
+        for (let i = sent, len = this.selected.length; i < len; i++) {
+          if (this.stopRequested || this.batch.stopped) break
           console.log('Processing track: ' + i)
           this.processing = i + 1
           // Track transferring index for inline progress
           this.transferringIndex = this.files.indexOf(this.selected[i])
           this.$set(this.selected[i], '_failed', null)
           const fileName = this.selected[i].fileName
-          try {
-            ensureDirSync(path.join(os.tmpdir(), this.tempDirectory))
-            console.log('Directory created' + path.join(os.tmpdir(), this.tempDirectory))
-          } catch (err) {
-            console.error(err)
-          }
           const startedAt = Date.now()
           const historyMode = this.mode === 'himd' ? this.himdUploadFormat : this.conversionMode
           let trackTitle = this.selected[i].title || fileName
           try {
             trackTitle = await this.sendOne(i, fileName, prepared && prepared[i])
             if (trackTitle === null) break // stopped before this one reached the disc
+            this.expectedDisc = device.state.disc
             sent++
             history().record('transfer', { title: trackTitle, file: fileName, mode: historyMode, ok: true, seconds: (Date.now() - startedAt) / 1000 })
           } catch (error) {
@@ -1014,7 +1042,7 @@ export default {
             this.selected[i]._transferred = true
           }
         }
-        if (this.stopRequested) {
+        if (this.stopRequested || this.batch.stopped) {
           history().record('stopped', { sent, total: this.selected.length })
           bus.$emit('netmd-status', { eventType: 'transfer-completed', progress: `Stopped: ${sent} of ${this.selected.length} sent` })
         } else {
@@ -1023,17 +1051,26 @@ export default {
         }
       } catch (error) {
         const errorMessage = (error && error.message) ? error.message : String(error)
+        if (error.himdEncoding) {
+          encodingFailure = errorMessage + ' Completed ' + sent + ' of ' + this.selected.length + ' tracks. Resume with the failed track to avoid duplicates.'
+        }
         console.error('Transfer failed:', error)
         bus.$emit('netmd-status', { eventType: 'transfer-error', progress: 'Transfer failed', error: errorMessage })
       } finally {
+        const folder = this.tempDirectory
+        this.tempDirectory = null
+        if (folder) await fs.remove(folder).catch(error => console.warn('Transfer cleanup failed:', error.message))
         this.uploading = false
         this.stopRequested = false
         this.transferringIndex = -1
-        const deletedPaths = await del.sync([path.join(os.tmpdir(), this.tempDirectory)], { force: true })
-        console.log('Deleting:\n', deletedPaths.join('\n'))
+        this.batch = null
+        batch.finish()
         bus.$emit('netmd-status', { isBusy: false })
       }
-      if (offerName) await this.offerDiscName(this.selected.filter(file => file._transferred))
+      if (encodingFailure) {
+        await this.$bvModal.msgBoxOk(encodingFailure, { title: 'Transfer stopped', centered: true, okTitle: 'OK' })
+      }
+      if (offerName && !batch.stopped) await this.offerDiscName(this.selected.filter(file => file._transferred))
     },
     // An untitled disc that just got one album: offer "Artist - Album" as its name
     offerDiscName: async function (sent) {
@@ -1058,14 +1095,61 @@ export default {
         }
       }
     },
+    sendSpAlbum: async function (tracks) {
+      const output = path.join(this.tempDirectory, 'album.wav')
+      const titles = tracks.map(track => this.formatTitle(track))
+      const stopped = () => this.stopRequested || !this.batch || this.batch.stopped
+      const samples = await joinAlbum(output, tracks.length, async i => {
+        if (stopped()) throw new Error('Stopped before recording')
+        bus.$emit('netmd-status', { progress: 'Preparing SP album ' + (i + 1) + ' of ' + tracks.length })
+        const source = await this.fetchSource(tracks[i])
+        const wav = path.join(this.tempDirectory, 'pcm-' + i + '.wav')
+        await convertAudio(source, wav)
+        const data = await fs.readFile(wav)
+        await fs.remove(wav)
+        return data
+      })
+      const token = 'PMD-' + require('crypto').randomBytes(6).toString('hex')
+      const marked = await device.run('Recording SP album', async (engine, tick) => {
+        if (!engine.checkSpAlbum) throw new Error('Select the NetMD JS engine for gapless SP.')
+        await engine.checkSpAlbum()
+        if (stopped()) throw new Error('Stopped before recording')
+        await engine.sendTrack(output, token, progressPercent => {
+          tick()
+          bus.$emit('netmd-status', { progress: 'Recording SP album', progressPercent })
+        }, 'SP', { spAlbum: true })
+        if (stopped() || device.state.disc !== this.expectedDisc) throw new Error('Stopped after recording. Check the joined track.')
+        tick()
+        bus.$emit('netmd-status', { progress: 'Writing SP track marks. Keep the recorder connected.' })
+        return engine.markSpAlbum(token, samples, titles, tick)
+      }, { kind: 'transfer', expectedDisc: this.expectedDisc })
+      if (!marked || stopped()) throw new Error('Stopped before naming the album tracks.')
+      bus.$emit('netmd-status', { progress: 'Checking SP track marks' })
+      let recorded
+      try {
+        recorded = await waitForSpMarks(device, token, titles.length, stopped, () => {
+          this.waitingForSpDisc = true
+        })
+      } finally {
+        this.waitingForSpDisc = false
+      }
+      if (stopped()) throw new Error('Stopped before naming the album tracks.')
+      bus.$emit('netmd-status', { progress: 'Naming SP tracks' })
+      await device.run('Naming SP tracks', (engine, tick) => engine.titleSpAlbum(token, marked, titles, tick),
+        { kind: 'transfer', expectedDisc: recorded })
+      tracks.forEach((track, i) => {
+        track._transferred = true
+        history().record('transfer', { title: titles[i], file: track.fileName, mode: 'SP', ok: true })
+      })
+    },
     // Gapless LP: decode every track to WAV, encode them as one continuous
     // ATRAC3 stream, then cut it at the track boundaries (src/renderer/gapless.js).
     // Returns the WAV-wrapped ATRAC3 file to send for each track.
     prepareGaplessLp: async function (tracks, mode) {
-      const dir = path.join(os.tmpdir(), this.tempDirectory)
+      const dir = this.tempDirectory
       const wavs = []
       for (let i = 0; i < tracks.length; i++) {
-        if (this.stopRequested) throw new Error('Stopped before anything was sent')
+        if (this.stopRequested || this.batch.stopped) throw new Error('Stopped before anything was sent')
         const track = tracks[i]
         bus.$emit('netmd-status', { progress: `Preparing ${i + 1} of ${tracks.length} for gapless ${mode}`, progressPercent: 0 })
         const source = await this.fetchSource(track)
@@ -1074,7 +1158,7 @@ export default {
         wavs.push(wav)
       }
       bus.$emit('netmd-status', { progress: `Encoding ${tracks.length} tracks as one gapless ${mode} stream`, progressPercent: 0 })
-      const { frames, frameBytes, trackSamples } = await encodeAtrac3Stream(wavs, mode)
+      const { frames, frameBytes, trackSamples } = await encodeAtrac3Stream(wavs, mode, this.atracEncoder)
       const pieces = atrac3TrackFrames(trackSamples, frames.length / frameBytes, { evenFrames: mode === 'LP4' })
       const discFormat = mode === 'LP2' ? DiscFormat.lp2 : DiscFormat.lp4
       return pieces.map((piece, i) => {
@@ -1128,7 +1212,7 @@ export default {
       console.log('Title: ' + trackTitle)
       console.log('Conversion Complete: ' + finalFile)
       // Converting can take a while; honour Stop before anything is written
-      if (this.stopRequested) return null
+      if (this.stopRequested || this.batch.stopped) return null
       await this.sendToPlayer(finalFile, trackTitle)
       if (this.transferTarget) await this.placeInGroup(this.transferTarget)
       return trackTitle
@@ -1138,19 +1222,40 @@ export default {
       console.log(filePath)
       const sourceFile = filePath
       const fileExtension = '.' + sourceFile.split('.').pop()
-      const destFile = path.join(os.tmpdir(), this.tempDirectory) + path.sep + fileName.replace(fileExtension, '.raw.wav')
+      const destFile = this.tempDirectory + path.sep + fileName.replace(fileExtension, '.raw.wav')
       // Titles can contain slashes (AC/DC); keep them out of the temp file name
       // eslint-disable-next-line no-control-regex
       const safeName = (selectedFile.title + ' - ' + selectedFile.artist).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      let finalFile = path.join(os.tmpdir(), this.tempDirectory) + path.sep + safeName + '.wav'
+      let finalFile = this.tempDirectory + path.sep + safeName + '.wav'
       // Hi-MD has its own upload format setting; MD uses conversionMode.
       // SP and PCM both produce a plain 44.1kHz/16-bit WAV; LP2/LP4 produce
       // WAV-wrapped ATRAC3, which both engines unwrap before upload.
       const targetFormat = this.mode === 'himd' ? this.himdUploadFormat : this.conversionMode
       console.log('Starting conversion in <' + targetFormat + '> mode')
-      if (targetFormat === 'SP' || targetFormat === 'PCM') {
+      if (targetFormat === 'SP' || targetFormat === 'SP Mono' || targetFormat === 'PCM') {
         bus.$emit('netmd-status', { progress: 'Converting to Wav' })
         await convertAudio(sourceFile, finalFile, fileExtension)
+      } else if (targetFormat === 'Hi-SP' || targetFormat === 'Hi-LP') {
+        await convertAudio(sourceFile, destFile)
+        bus.$emit('netmd-status', { progress: 'Encoding ' + targetFormat + ' (' + (targetFormat === 'Hi-LP' ? 64 : 256) + ' kbps)', progressPercent: 0 })
+        finalFile = path.join(this.tempDirectory, safeName + '.at3')
+        const wav = fs.readFileSync(destFile)
+        let encoded
+        try {
+          encoded = await encodeHiMdAtrac3plus(wav, targetFormat)
+        } catch (error) {
+          const detail = String(error.message || error).replace(/^Error invoking remote method '[^']+': Error: /, '')
+          const failure = new Error('Could not encode “' + (selectedFile.title || selectedFile.fileName) + '” as ' + targetFormat + '. This track was not sent. ' + detail.replace(/[.]+$/, '') + '.')
+          failure.himdEncoding = true
+          throw failure
+        }
+        fs.writeFileSync(finalFile, encoded)
+      } else if (this.mode === 'md' && targetFormat === 'LP2 105') {
+        // netmd-js only creates WAV headers for 132/66. Keep the 304-byte frames intact.
+        await convertAudio(sourceFile, destFile)
+        bus.$emit('netmd-status', { progress: 'Encoding LP2 (105 kbps)', progressPercent: 0 })
+        finalFile = path.join(this.tempDirectory, safeName + '.105.raw')
+        fs.writeFileSync(finalFile, await encodeAtrac3(fs.readFileSync(destFile), targetFormat, 'atrac-encoder'))
       } else if (targetFormat === 'LP2' || targetFormat === 'LP4') {
         // Decode to stereo 44.1kHz/16-bit WAV, encode with the selected
         // encoder, then wrap raw ATRAC3 in the standard WAV header that
@@ -1164,7 +1269,7 @@ export default {
         const header = Buffer.from(createWavHeader(discFormat, rawAtrac3.length))
         fs.writeFileSync(finalFile, Buffer.concat([header, rawAtrac3]))
       } else {
-        finalFile = path.join(os.tmpdir(), this.tempDirectory) + path.sep + fileName.replace(fileExtension, '.mp3')
+        finalFile = this.tempDirectory + path.sep + fileName.replace(fileExtension, '.mp3')
         if (fileExtension.toLowerCase() === '.mp3') {
           await stripID3(sourceFile, finalFile)
         } else {
@@ -1185,15 +1290,12 @@ export default {
     // recorder isn't responding) only if the transfer goes quiet for a long
     // time, then re-reads the disc so the new track shows.
     sendCommand: async function (file, trackTitle) {
-      if (this.mode === 'himd' && this.freeSpace > 0 && fs.statSync(file).size > this.freeSpace) {
-        throw new Error('Disc Full')
-      }
       const format = this.mode === 'himd' ? this.himdUploadFormat : this.conversionMode
       await device.run('Sending "' + trackTitle + '"', (engine, tick) => engine.sendTrack(file, trackTitle, (progressPercent) => {
         tick()
         bus.$emit('netmd-status', { progress: 'Transferring: ' + trackTitle, progressPercent })
         bus.$emit('transfer-progress', { index: Math.max(0, this.processing - 1), total: this.selected.length, percent: parseInt(progressPercent) || 0 })
-      }, format, { fasterSp: store.get('fasterSp', false) === true }), { kind: 'transfer' })
+      }, format, { fasterSp: store.get('fasterSp', false) === true, expectedId: this.expectedDisc.info.discId }), { kind: 'transfer', expectedDisc: this.expectedDisc })
       bus.$emit('netmd-status', { progress: 'Idle' })
     },
     startFileEdit: function (file, field) {
@@ -1226,7 +1328,8 @@ export default {
       if (step && next) this.startFileEdit(next, field)
     },
     readConfig: function () {
-      this.atracEncoder = store.get('atracEncoder', 'atrac-encoder')
+      this.atracEncoder = savedLpEncoder(store.get('atracEncoder', 'atrac-encoder'))
+      this.gaplessSpAlbum = store.get('gaplessSpAlbum', false) === true
       this.gaplessSP = store.get('gaplessSP', false)
       this.cdLookupEnabled = store.get('cdLookup', true) !== false
       if (store.has('baseDirectory')) {
@@ -1306,7 +1409,7 @@ export default {
         { label: 'Open folder…', icon: 'fa-folder-open', hint: this.dir || '', active: !this.cd && !this.browser, action: () => this.chooseDir() },
         { label: 'Add files…', icon: 'fa-plus', action: () => this.chooseFiles() },
         { label: 'Audio CD', icon: 'fa-compact-disc', hint: disc ? disc.name : 'No CD in a drive', disabled: !disc || this.isBusy, active: !!this.cd, action: () => this.openCd(disc) },
-        { label: 'Plex', icon: SOURCES.plex.icon, hint: this.plexSignedIn ? 'Your music libraries' : 'Sign in under Settings > Sources', active: !!(this.browser && this.browser.source === 'plex'), action: () => this.plexSignedIn ? this.openBrowser('plex') : bus.$emit('show-settings', { tab: 'Sources' }) }
+        { label: 'Plex', icon: SOURCES.plex.icon, hint: this.plexSignedIn ? 'Your music libraries' : 'Sign in under Settings > Music sources', active: !!(this.browser && this.browser.source === 'plex'), action: () => this.plexSignedIn ? this.openBrowser('plex') : bus.$emit('show-settings', { tab: 'Music sources' }) }
       ]
     },
     selectedTrackTime: function () {
@@ -1333,7 +1436,7 @@ export default {
       return planFit(this.queue.map(file => ({ seconds: file.time || 0 })), this.discFreeSeconds, this.conversionMode)
     },
     headerSubtitle: function () {
-      if (this.stopRequested) return 'Stopping after the current track…'
+      if (this.stopRequested || (this.batch && this.batch.stopped)) return 'Stopping after the current track…'
       if (this.isTransferring) return 'Transferring…'
       if (this.selected.length) {
         const summary = this.selected.length + ' selected · ' + this.$options.filters.timeFormat(this.selectedTrackTime)
@@ -1354,7 +1457,7 @@ export default {
       return this.manualOrder || this.extraFolders.length > 0
     },
     extraFolderCount: function () {
-      return this.extraFolders.length - (this.dir ? 0 : 1)
+      return Math.max(0, this.extraFolders.length - (this.dir ? 0 : 1))
     },
     cdLookupText: function () {
       if (!this.cd) return ''

@@ -4,12 +4,9 @@
 // macOS only lets root take a USB device away from its mass-storage driver,
 // which Direct USB needs. Rather than run the whole app as root, the app
 // starts this helper once with the standard administrator prompt
-// (src/main/himd-helper.js), and the renderer relays raw USB transfers through
-// it (src/renderer/netmd/engines/usb-proxy.js). All Hi-MD logic stays in the
-// app; this file only:
-//   - opens Sony Hi-MD devices (himd-js's own device list) and nothing else,
-//   - relays claim/release, bulk and control transfers, clear-halt, reset, close,
-//   - never reads or writes files apart from its one-time config file.
+// (src/main/himd-helper.js). The helper only unmounts a known recorder,
+// detaches its driver, then reattaches on close. All transfers run as the
+// logged-in user via the native reader.
 // It talks over a Unix socket only the user can open, every connection must
 // present a one-time token, and it exits when the app goes away.
 //
@@ -23,7 +20,8 @@ const configPath = process.argv[2]
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
 try { fs.unlinkSync(configPath) } catch (error) {}
 
-const { usb, WebUSBDevice } = require('usb')
+const { usb } = require('usb')
+const openNative = require('./himd-native')
 const { DevicesIds } = require('himd-js')
 
 const log = (...args) => { if (process.env.PMD_HELPER_DEBUG) console.error('[himd-helper]', ...args) }
@@ -62,25 +60,7 @@ let device = null
 
 function isHiMd (legacy) {
   const { idVendor, idProduct } = legacy.deviceDescriptor
-  return DevicesIds.some(({ vendorId, deviceId }) => vendorId === idVendor && deviceId === idProduct)
-}
-
-function describe (webusb) {
-  const configuration = webusb.configuration
-  return {
-    vendorId: webusb.vendorId,
-    productId: webusb.productId,
-    productName: webusb.productName || '',
-    configuration: configuration && {
-      configurationValue: configuration.configurationValue,
-      interfaces: configuration.interfaces.map(iface => ({
-        interfaceNumber: iface.interfaceNumber,
-        alternate: {
-          endpoints: iface.alternate.endpoints.map(e => ({ endpointNumber: e.endpointNumber, direction: e.direction, type: e.type, packetSize: e.packetSize }))
-        }
-      }))
-    }
-  }
+  return idVendor === 0x054c && DevicesIds.some(({ vendorId, deviceId }) => vendorId === idVendor && deviceId === idProduct)
 }
 
 async function openHiMd () {
@@ -88,50 +68,41 @@ async function openHiMd () {
     try { await device.close() } catch (error) {}
     device = null
   }
-  const legacy = usb.getDeviceList().find(isHiMd)
-  if (!legacy) throw new Error('No Hi-MD USB device found. Connect the recorder with a Hi-MD disc in it.')
-  // As root, libusb can take the device from the macOS mass-storage driver
-  legacy.open()
-  try {
-    for (const iface of legacy.interfaces) {
-      try { if (iface.isKernelDriverActive()) iface.detachKernelDriver() } catch (error) { log('detach', error.message) }
+  const devices = usb.getDeviceList().filter(isHiMd)
+  if (devices.length !== 1) throw new Error('Connect exactly one Sony Hi-MD recorder with a disc in it.')
+  const { idProduct } = devices[0].deviceDescriptor
+  const model = DevicesIds.find(d => d.vendorId === 0x054c && d.deviceId === idProduct)
+  await openNative.unmount(idProduct)
+  const recorder = devices[0]
+  recorder.open()
+  let detached = false
+  const release = () => {
+    try {
+      if (detached) recorder.interface(0).attachKernelDriver()
+    } finally {
+      recorder.close()
     }
-  } finally {
-    legacy.close()
   }
-  device = await WebUSBDevice.createInstance(legacy)
-  await device.open()
-  return describe(device)
+  try {
+    const iface = recorder.interface(0)
+    if (iface.isKernelDriverActive()) {
+      iface.detachKernelDriver()
+      detached = true
+    }
+    device = { close: release }
+    return { productId: idProduct, productName: model.name }
+  } catch (error) {
+    release()
+    throw error
+  }
 }
-
-function requireDevice () {
-  if (!device) throw new Error('No Hi-MD device is open')
-  return device
-}
-
-const toBuffer = view => view ? Buffer.from(view.buffer, view.byteOffset, view.byteLength) : Buffer.alloc(0)
 
 const OPS = {
   async open () { return { result: await openHiMd() } },
-  async claimInterface ({ number }) { await requireDevice().claimInterface(number); return {} },
-  async releaseInterface ({ number }) { await requireDevice().releaseInterface(number); return {} },
-  async reset () { await requireDevice().reset(); return {} },
-  async clearHalt ({ direction, endpoint }) { await requireDevice().clearHalt(direction, endpoint); return {} },
-  async transferOut ({ endpoint }, body) {
-    const result = await requireDevice().transferOut(endpoint, body)
-    return { result: { status: result.status, bytesWritten: result.bytesWritten } }
-  },
-  async transferIn ({ endpoint, length }) {
-    const result = await requireDevice().transferIn(endpoint, length)
-    return { result: { status: result.status }, body: toBuffer(result.data) }
-  },
-  async controlTransferIn ({ setup, length }) {
-    const result = await requireDevice().controlTransferIn(setup, length)
-    return { result: { status: result.status }, body: toBuffer(result.data) }
-  },
   async close () {
-    if (device) { try { await device.close() } catch (error) {} }
+    const current = device
     device = null
+    if (current) current.close()
     return {}
   }
 }
@@ -154,7 +125,7 @@ const server = net.createServer(socket => {
         }
         return
       }
-      const op = OPS[header.op]
+      const op = Object.prototype.hasOwnProperty.call(OPS, header.op) && OPS[header.op]
       try {
         if (!op) throw new Error('Unknown operation ' + header.op)
         const { result, body: out } = await op(header.args || {}, body)
@@ -170,7 +141,7 @@ const server = net.createServer(socket => {
     // connection with a wrong token is just dropped
     if (!authed) return
     clients--
-    if (clients === 0) shutdown()
+    if (clients === 0) chain.finally(shutdown)
   })
 })
 

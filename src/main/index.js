@@ -12,13 +12,11 @@ for (const stream of [process.stdout, process.stderr]) {
   }
 }
 
-app.commandLine.appendSwitch('no-sandbox')
-
 const remoteMain = require('@electron/remote/main')
 remoteMain.initialize()
 const fs = require('fs')
 const path = require('path')
-const { encodeAtrac3, encodeAtrac3Stream } = require('./atrac-encoder')
+const { encodeAtrac3, encodeAtrac3Stream, encodeHiMdAtrac3plus, encodeHiSp } = require('./atrac-encoder')
 const { setupUpdater } = require('./updater')
 const { setupCd } = require('./cd')
 const { setupHiMdHelper } = require('./himd-helper')
@@ -113,7 +111,15 @@ function createWindow () {
       sandbox: false
     }
   })
-  remoteMain.enable(mainWindow.webContents)
+  const contents = mainWindow.webContents
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', event => event.preventDefault())
+  contents.on('will-attach-webview', event => event.preventDefault())
+  recorderReady = false
+  contents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) recorderReady = false
+  })
+  remoteMain.enable(contents)
   mainWindow.loadURL(winURL)
   // Open dev tools initially when in development mode
   if (process.env.NODE_ENV === 'development') {
@@ -128,13 +134,20 @@ function createWindow () {
     mainWindow = null
   })
   // Closing while the window has the recorder open crashes it, so first let
-  // it release the recorder (src/renderer/device/index.js), for up to 5s
+  // it release the recorder (src/renderer/device/index.js).
   const window = mainWindow
   let released = false
   window.on('close', event => {
-    if (released || window.webContents.isCrashed()) return
+    if (linuxInstalling) {
+      event.preventDefault()
+      return
+    }
+    if (released || window === updateWindow || window.webContents.isCrashed()) return
     event.preventDefault()
-    releaseRecorder(window, 'closing').then(() => {
+    if (releasing) return
+    releaseRecorder(window).then(ok => {
+      if (!ok) { quitting = false; return }
+      console.info('[main] closing: recorder released')
       released = true
       if (!window.isDestroyed()) window.close()
       if (quitting) app.quit()
@@ -175,8 +188,14 @@ ipcMain.handle('atrac-encode', async (_event, { wav, mode, encoder }) => {
   return encodeAtrac3(encoderResourcesPath(), wav, mode, encoder)
 })
 
-ipcMain.handle('atrac-encode-stream', async (_event, { files, mode }) => {
-  return encodeAtrac3Stream(encoderResourcesPath(), files, mode)
+ipcMain.handle('himd-atrac3plus-encode', (_event, { wav, mode }) => {
+  return encodeHiMdAtrac3plus(encoderResourcesPath(), wav, mode)
+})
+
+ipcMain.handle('hi-sp-encode', (_event, wav) => encodeHiSp(encoderResourcesPath(), wav))
+
+ipcMain.handle('atrac-encode-stream', async (_event, { files, mode, encoder }) => {
+  return encodeAtrac3Stream(encoderResourcesPath(), files, mode, encoder)
 })
 
 // The app gave up on an upload that stopped making progress: stop the helper
@@ -202,6 +221,7 @@ ipcMain.handle('netmdjs-upload-track', async (event, payload) => {
         file: payload.file,
         trackTitle: payload.trackTitle,
         fullWidthTitle: payload.fullWidthTitle,
+        spAlbum: payload.spAlbum === true,
         fasterSp: payload.fasterSp === true,
         conversionMode: payload.conversionMode || 'SP'
       }
@@ -211,24 +231,42 @@ ipcMain.handle('netmdjs-upload-track', async (event, payload) => {
 
 app.on('ready', createWindow)
 
-// Ask the window to finish what it's doing on USB and release the recorder;
-// resolves when it has, or after 5s. Tearing the page down (closing,
-// reloading) with the recorder open aborts it inside libusb.
-function releaseRecorder (window, why) {
+let recorderReady = false
+let releasing = false
+let updateWindow = null
+let linuxInstalling = false
+ipcMain.on('recorder-ready', event => {
+  if (mainWindow && event.sender === mainWindow.webContents) recorderReady = true
+})
+ipcMain.handle('confirm-stop-batch', async () => {
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    message: 'A transfer is in progress.',
+    detail: 'Stopping lets the current recording or download finish, then closes or reloads the window.',
+    buttons: ['Keep transferring', 'Stop after this track'],
+    defaultId: 0,
+    cancelId: 0
+  })
+  return response === 1
+})
+
+// An elapsed timeout is not evidence that a USB write has finished.
+function releaseRecorder (window, forUpdate = false) {
+  if (!recorderReady) return Promise.resolve(true)
+  releasing = true
   return new Promise(resolve => {
-    const started = Date.now()
-    let finished = false
-    const done = released => {
-      if (finished) return
-      finished = true
+    const contents = window.webContents
+    const done = ok => {
+      releasing = false
       ipcMain.removeListener('app-closing-done', onDone)
-      console.info(`[main] ${why}: ${released ? 'recorder released' : 'gave up waiting'} after ${Date.now() - started}ms`)
-      resolve(released)
+      contents.removeListener('render-process-gone', gone)
+      resolve(ok)
     }
-    const onDone = event => { if (event.sender === window.webContents) done(true) }
+    const gone = () => done(false)
+    const onDone = (event, ok) => { if (event.sender === contents) done(ok === true) }
+    contents.once('render-process-gone', gone)
     ipcMain.on('app-closing-done', onDone)
-    setTimeout(() => done(false), 5000)
-    window.webContents.send('app-closing')
+    contents.send('app-closing', forUpdate)
   })
 }
 
@@ -237,7 +275,7 @@ function releaseRecorder (window, why) {
 function setupMenu () {
   const reload = ignoreCache => async (_item, window) => {
     if (!window || window.isDestroyed()) return
-    if (!window.webContents.isCrashed()) await releaseRecorder(window, 'reloading')
+    if (releasing || (!window.webContents.isCrashed() && !await releaseRecorder(window))) return
     if (!window.isDestroyed()) ignoreCache ? window.webContents.reloadIgnoringCache() : window.webContents.reload()
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -312,4 +350,20 @@ setupPlex(ipcMain, {
 })
 
 // Auto-updates from GitHub Releases (src/main/updater.js)
-app.on('ready', () => setupUpdater(() => mainWindow))
+app.on('ready', () => setupUpdater(() => mainWindow, async window => {
+  if (releasing || quitting || !recorderReady || window.webContents.isCrashed()) return false
+  if (!await releaseRecorder(window, true)) return false
+  if (window !== mainWindow || window.isDestroyed()) return false
+  // quitAndInstall closes windows itself. The recorder has already shut down.
+  updateWindow = window
+  linuxInstalling = process.platform === 'linux'
+  return true
+}, {
+  finishInstall () { linuxInstalling = false },
+  resume (window) {
+    linuxInstalling = false
+    quitting = false
+    updateWindow = null
+    if (!window.isDestroyed()) window.reload()
+  }
+}))

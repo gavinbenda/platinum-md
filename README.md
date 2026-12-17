@@ -1,4 +1,5 @@
-[![Build Status](https://travis-ci.org/gavinbenda/platinum-md.svg?branch=master)](https://travis-ci.org/gavinbenda/platinum-md)
+[![Build](https://github.com/gavinbenda/platinum-md/actions/workflows/build.yml/badge.svg)](https://github.com/gavinbenda/platinum-md/actions/workflows/build.yml)
+
 
 # Platinum-MD
 
@@ -14,66 +15,46 @@
 
 ---
 
-##### OSX
+##### macOS
 
-Download the [latest release](https://github.com/gavinbenda/platinum-md/releases/download/v1.2.1/platinum-md-1.2.1.dmg), and open the dmg.
+Download the Apple silicon or Intel DMG from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases). Open the DMG, drag Platinum-MD into Applications and launch it from there.
 
-Drag the file to the applications folder.
+Versions through 2.0.0-alpha.3 can only link to a release. Install the first release with the new updater manually. After that, signed Mac releases check for updates at launch and every six hours. Choose **Update** to download the offered version, or **Later** to dismiss it without downloading. Choose **Restart & Update** to apply it immediately once recorder activity finishes. Once downloaded, the update also installs on normal quit.
 
-Upon opening the `platinum-md` app from the applications folder, it will show a warning.
-
-Open OSX `Settings` and click `Security & Privacy` - click the `Open Anyway` button shown near the bottom of the panel.
-
-IMPORTANT: When opening Platinum-MD for the first time, you must follow the instructions to install some further dependancies (look for the yellow alert icon).
-Use `settings` -> `help` -> `troubleshooter` if you experience any other issues.
-
-###### OSX Manual Installation
-
-If you prefer to do this manually, you will need to install homebrew using Terminal (`Applications` -> `Utilities` -> `Terminal`): https://docs.brew.sh/Installation
-
-`/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"`
-
-Then run the following:
-
-`brew install --force pkg-config qt5 mad libid3tag libtag glib libusb libusb-compat libgcrypt ffmpeg json-c && brew link --force qt5`
+Use **Settings → Help & updates** to turn off scheduled checks, check manually or accept a previously dismissed update. Stable builds skip prereleases. If a compatible update archive is missing, the app offers the installer instead.
 
 ---
 
 ##### Windows
 
-Download the [latest release](https://github.com/gavinbenda/platinum-md/releases/download/v1.2.0/platinum-md.Setup.1.2.0.exe), and open the platinum-md .exe Setup file.
+Download the Windows x64 setup EXE from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases) and run it.
 
-IMPORTANT: You will need to download and use a tool called [Zadig](https://zadig.akeo.ie/) to install the WinUSB Driver.
-Connect your NetMD device, open the app and click the "Install Driver" button.
-Please note, this will disable Sonic Stage from having access to the device, you'll need to run Zadig and 'reinstall' the old driver to use it again.
-
-Download Here: https://zadig.akeo.ie/
+For NetMD, use [Zadig](https://zadig.akeo.ie/) to install WinUSB for the NetMD device if needed. Replacing the SonicStage driver prevents SonicStage from accessing the recorder until you restore that driver.
 
 ---
 
 ##### Linux
 
-Download the [latest release](https://github.com/gavinbenda/platinum-md/releases/download/v0.7.0-alpha/platinum-md-0.7.0.AppImage), and open the platinum-md AppImage Setup file.
+Download the x64 AppImage or DEB from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases). Install the first version with Linux update support manually.
 
-Note: This has only been tested on Ubuntu, but is known to work on other distros.
+Platinum-MD asks before downloading a new version. **Later** skips the download. **Update** downloads and verifies the package. After recorder activity finishes, choose **Restart & Update** to install it. Closing the app without installing discards the staged Linux download.
 
-From Terminal, run `apt-get install libgcrypt20-dev libglib2.0-dev libusb-1.0-0-dev qt4-qmake libid3tag0-dev libmad0-dev`
+The AppImage needs a writable parent directory. DEB installs require PolicyKit (pkexec), dpkg and administrator approval. If your installation does not support in-app upgrades or the release has no signature, use the release page. Windows also uses the release page.
 
-You will also likely need to give your current user the correct permissions to access the USB/NetMD Device.
-This is a 'catch-all' but you may wish to add a specific deviceId/vendorId if you want to lock permissions down.
-Run the following: `sudo nano /etc/udev/rules.d/50-device.rules` and add the following: `SUBSYSTEM=="usb", GROUP="YOURUSERGROUPHERE"`
+If the recorder is missing, check that your user has USB access to the recorder. Use a device-specific udev rule if needed.
 
 ---
 
 
 ## Features
 
-* Transfer any common audio format to a NetMD recorder, in full quality SP or as LP2/LP4.
-* LP2/LP4 with the bundled [kai-h/atrac-encoder](https://github.com/kai-h/atrac-encoder) (default) or atracdenc, both run locally. Gapless LP2/LP4 for albums.
+* NetMD recording modes include SP stereo, SP Mono on compatible Sony and Aiwa portables, LP2 (132 or 105 kbps) and LP4 (66 kbps).
+* SP Mono mixes both channels and uses a temporary recorder patch. The recorder encodes ATRAC1. LP2 at 105 kbps always uses Platinum-ATRAC and takes the same disc space as 132 kbps.
+* LP2 at 132 kbps and LP4 with Platinum-ATRAC (default), [kai-h/atrac-encoder](https://github.com/kai-h/atrac-encoder) or atracdenc. All run locally. Gapless LP2/LP4 for albums.
 * Sources: folders and files, audio CDs (with MusicBrainz lookup) and Plex.
 * Rename, move, group and delete tracks; rename or erase the disc; import and export track lists.
 * Download from the MZ-RH1 and Hi-MD recorders as FLAC, WAV, MP3 or the original ATRAC.
-* Hi-MD: transfer MP3, and LP2/LP4/PCM over Direct USB.
+* Hi-MD supports MP3 with either access mode. Direct USB also supports Hi-SP, Hi-LP, LP2, LP4 and PCM. Platinum-ATRAC handles all Hi-SP and Hi-LP encoding.
 * Experimental: faster SP transfers and downloads from other Sony portables (service mode), WLED lights.
 
 
@@ -100,7 +81,7 @@ Please report any feature requests or bug reports using the [Issues Tracker](htt
 * Transfering tracks to MZ-NH700 (and possibly other Hi-MD devices) in NetMD mode fails when using a blank disc formatted as MD using a Hi-MD device. This is a bug in linux-minidisc. To work around this issue, format the disc in a non-himd recorder, or record a short track onto the disc using the NH700 and hit stop to save TOC, eject and power off the device, then insert disc and connect to computer.
 * Some devices sometimes incorrectly show no tracks on disc, if this occurs clic refresh on the netmd pane. If the issue persists unplug the device from the computer, eject the disk and power down the device, then retry.
 * The USB interface sometimes just fails, this is hard to fix as it seems to be the device itself (just unplug/plug-in again).
-* LP2/LP4 is an experimental implementation, it seems to be acceptable quality.
+* Gapless LP transfers support LP2 at 132 kbps and LP4 with Platinum-ATRAC or Kai’s encoder.
 
 
 ## Thanks
@@ -119,6 +100,12 @@ Massive thanks to all of the open source community who have contributed features
 I do this as a personal project, and a few people have expressed interested in donating to keep the project going, this will simply go back into buying test hardware and/or possibly coffee.
 
 [![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=XVS44CZYFPCJJ)
+
+## Local development
+
+Use Node 22.12 or newer in the 22.x line (`nvm use`) and Yarn Classic.
+Run `yarn install --frozen-lockfile` and `yarn dev`. The conversion tests use
+the bundled FFmpeg for the host platform or an FFmpeg executable on PATH.
 
 ## Encoder integration checks
 

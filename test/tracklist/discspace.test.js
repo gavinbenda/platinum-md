@@ -22,3 +22,21 @@ test('LP modes stretch the free time', () => {
   assert.deepStrictEqual(planFit(album, 200, 'LP4').overflow, [])
   assert.deepStrictEqual(planFit(album, 150, 'LP4').overflow, [2])
 })
+
+const { storageMeter } = require('../../src/renderer/discspace')
+
+test('Hi-MD uses exact filesystem bytes and adds the free label once', () => {
+  const mb = 1024 * 1024
+  assert.deepStrictEqual(storageMeter({ usedBytes: 82 * mb, freeBytes: 882 * mb, availableTime: '882 MB' }),
+    { percent: 9, freeText: '882 MB free' })
+  assert.deepStrictEqual(storageMeter({ usedBytes: 3, freeBytes: 0, availableTime: '0 MB' }),
+    { percent: 100, freeText: '0 MB free' })
+  assert.equal(storageMeter({ usedBytes: 0, freeBytes: 500 }).percent, 0)
+  assert.equal(storageMeter({ usedBytes: null, freeBytes: null }).percent, null)
+})
+
+test('standard MD retains SP time units and unknown capacity stays blank', () => {
+  assert.deepStrictEqual(storageMeter({ recordedTime: '00:20:00+000', availableTime: '01:00:00+000' }),
+    { percent: 25, freeText: '1:00:00 free' })
+  assert.deepStrictEqual(storageMeter({}), { percent: null, freeText: '' })
+})

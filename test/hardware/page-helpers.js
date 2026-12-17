@@ -43,7 +43,10 @@ window.__hw = window.__hw || (() => {
     async answer (text, ms = 8000) {
       const button = () => [...document.querySelectorAll('.modal.show button')].find(b => b.textContent.trim() === text)
       await h.waitFor(() => button(), ms, `a dialog with "${text}"`)
-      button().click()
+      // Wait for Bootstrap's opening transition before confirming.
+      const target = button()
+      await Promise.all(target.closest('.modal').getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})))
+      if (target.isConnected) target.click()
     },
     // Modals the app opened (bootstrap-vue), as their text
     openModals () {

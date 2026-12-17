@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert')
-const { groupTracks, renameGroup, ungroup } = require('../../src/renderer/groups')
+const { discNameFrom, groupTracks, renameGroup, ungroup } = require('../../src/renderer/groups')
 
 const discGroups = [{ title: 'Side A', tracks: [0, 1, 2, 3] }, { title: 'Side B', tracks: [6, 7] }]
 
@@ -67,4 +67,12 @@ test('a move that would split a group is refused', () => {
   const { afterTrackMoved } = require('../../src/renderer/groups')
   // Dropping an ungrouped track in the middle of Side A but explicitly ungrouped
   assert.throws(() => afterTrackMoved(discGroups, 9, 5, 2, null), /split the group "Side A"/)
+})
+
+test('untitled discs keep group ranges out of the disc name', () => {
+  assert.equal(discNameFrom('1-2;Group A//3;B//'), '')
+  assert.equal(discNameFrom('１－２；音楽／／', true), '')
+  assert.equal(discNameFrom('０；／／１；音楽／／', true), '')
+  assert.equal(discNameFrom('0;Mix//1;Group A//'), 'Mix')
+  assert.equal(discNameFrom('1;Plain title'), '1;Plain title')
 })

@@ -1,39 +1,46 @@
-// Finding a Hi-MD recorder's disc when the OS has mounted it as a drive: the
-// drive with an HMDHIFI folder at its root.
-const fs = require('fs')
+const fs = require('fs').promises
 const path = require('path')
 const os = require('os')
 
-const isHiMdRoot = dir => {
+async function isHiMdRoot (dir) {
+  if (!dir) return false
   try {
-    return !!dir && fs.statSync(path.join(dir, 'HMDHIFI')).isDirectory()
+    const files = new Set((await fs.readdir(path.join(dir, 'HMDHIFI'))).map(name => name.toUpperCase()))
+    for (const name of files) {
+      const match = /^TRKIDX([0-9A-F]{2})\.HMA$/.exec(name)
+      if (match && files.has('ATDATA' + match[1] + '.HMA') && files.has('MCLIST' + match[1] + '.HMA')) return true
+    }
   } catch (error) {
-    return false
+    // A drive can be listed before its directory is readable.
   }
+  return false
 }
 
-const subdirs = dir => {
+async function subdirs (dir) {
   try {
-    return fs.readdirSync(dir).map(name => path.join(dir, name))
+    return (await fs.readdir(dir)).map(name => path.join(dir, name))
   } catch (error) {
     return []
   }
 }
 
-function candidates () {
+async function candidates () {
   switch (process.platform) {
     case 'darwin': return subdirs('/Volumes')
     case 'win32': return 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(letter => letter + ':\\')
     default: {
       const user = os.userInfo().username
-      return [...subdirs('/media/' + user), ...subdirs('/run/media/' + user), ...subdirs('/media'), ...subdirs('/mnt')]
+      return (await Promise.all(['/media/' + user, '/run/media/' + user, '/media', '/mnt'].map(subdirs))).flat()
     }
   }
 }
 
-// The mounted Hi-MD disc's root, or null
-function findHiMdVolume () {
-  return candidates().find(isHiMdRoot) || null
+async function findHiMdVolume (preferred, list = candidates) {
+  if (await isHiMdRoot(preferred)) return preferred
+  const roots = await list()
+  const ready = await Promise.all(roots.map(isHiMdRoot))
+  const matches = roots.filter((_, i) => ready[i])
+  return matches.length === 1 ? matches[0] : null
 }
 
 module.exports = { findHiMdVolume, isHiMdRoot }

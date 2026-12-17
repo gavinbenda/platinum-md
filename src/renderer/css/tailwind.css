@@ -76,14 +76,94 @@
   }
 
   /* Settings window */
-  .settings-h {
-    @apply text-[10px] font-black tracking-[0.25em] uppercase text-cyan-500 mt-7 mb-2.5;
+  .mode-logo {
+    display: block;
+    width: auto;
+    height: 12px;
+    flex: none;
   }
-  .settings-h:first-child {
-    @apply mt-0;
+  .mode-choice {
+    @apply relative flex flex-1 items-center justify-center h-10 rounded border border-slate-700 text-slate-400 hover:text-white;
   }
+  .mode-choice .mode-logo, .settings-heading .mode-logo { height: 15px; }
+  .mode-choice i { @apply absolute right-3 text-xs; }
+  .mode-choice[aria-pressed=true] {
+    @apply bg-cyan-300 border-cyan-300 text-slate-950;
+  }
+
+  .settings-layout {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .settings-layout nav button[aria-pressed=true] { background: #0c2431; }
+  .settings-layout nav button:nth-of-type(5),
+  .settings-layout nav button:nth-of-type(6) { @apply border-t border-t-slate-800 mt-1; }
+  .settings-heading {
+    @apply flex items-center justify-between px-7 py-4 border-b border-slate-800 text-white;
+  }
+  .settings-heading h2 { @apply text-xl font-semibold tracking-tight m-0; }
+  .settings-pane { container-type: inline-size; }
+  .settings-option {
+    @apply flex relative items-center gap-3 m-0 text-slate-100 cursor-pointer select-none;
+  }
+  .settings-option.disabled { @apply cursor-not-allowed opacity-50; }
+  .settings-option.highlighted { @apply bg-red-500/10 outline outline-1 outline-red-500; }
+  .settings-option:has(input:focus-visible) {
+    @apply outline outline-2 outline-offset-2 outline-cyan-400 z-10;
+  }
+  .option-copy { @apply flex flex-col flex-1 min-w-0 gap-1; }
+  .option-copy strong { @apply text-[13px] font-semibold text-slate-100; }
+  .option-copy small { @apply text-xs leading-snug text-slate-400; }
+  .option-tag { @apply shrink-0 px-1.5 py-px rounded-sm text-[9px] font-bold tracking-wider uppercase border; }
+  .settings-options { @apply grid gap-2 mb-2; }
+  .settings-options .settings-option {
+    @apply bg-slate-900 border border-slate-700 rounded-md px-3.5 py-3;
+  }
+  .settings-options .option-copy strong { @apply font-mono text-base font-bold pr-4; }
+  .settings-options .option-control { @apply absolute right-3 top-3 text-xs; }
+  .settings-options .device-choice .option-copy { @apply items-center text-center gap-2 py-1; }
+  .device-choice .mode-logo { height: 20px; }
+  .settings-options .settings-option:not(.disabled):hover { @apply border-cyan-300; }
+  .settings-options .settings-option.selected {
+    background: #49dff5;
+    color: #03202a;
+    border-color: #49dff5;
+  }
+  .settings-options .selected :is(strong, small, .option-tag) { color: #093443; border-color: #093443; }
+  .settings-options .option-tag { @apply static self-start; }
+  .settings-options .settings-option:has(.option-tag) { @apply flex-col items-start gap-1; }
+  .encoder-list { @apply rounded-md border border-slate-800 bg-slate-900; }
+  .encoder-list .settings-option { @apply px-3.5 py-2.5; }
+  .encoder-list .settings-option + .settings-option,
+  .settings-option.toggle + .settings-option.toggle { @apply border-t border-slate-800; }
+  .encoder-list .option-control { @apply shrink-0 w-4 h-4 rounded-full border border-slate-500; }
+  .encoder-list .option-control i { display: none; }
+  .encoder-list .selected .option-control { @apply border-4 border-cyan-300; }
+  .encoder-list .selected { @apply bg-cyan-400/10; }
+  .encoder-list .selected strong { @apply text-cyan-300; }
+  .encoder-list .settings-option:hover { @apply bg-cyan-300/10; }
+  .settings-option.toggle { @apply py-3; }
+  .toggle .option-control {
+    @apply relative order-last w-9 h-5 shrink-0 rounded-full bg-slate-600;
+  }
+  .toggle .option-control i { display: none; }
+  .toggle .option-control::after {
+    content: '';
+    @apply absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-slate-100;
+  }
+  .toggle.selected .option-control { @apply bg-cyan-300; }
+  .toggle.selected .option-control::after { @apply translate-x-4 bg-slate-950; }
+  @container (min-width: 410px) {
+    .settings-options { @apply grid-cols-2; }
+  }
+  @container (min-width: 550px) {
+    .settings-options-three { @apply grid-cols-3; }
+    .encoder-list .option-copy { @apply flex-row items-baseline gap-4; }
+    .encoder-list strong { min-width: 112px; }
+  }
+  .settings-h { @apply text-sm font-semibold text-white mt-5 mb-2; }
+  .settings-h:first-child { @apply mt-0; }
   .settings-note {
-    @apply text-[11px] text-slate-500 leading-relaxed mt-2 mb-0;
+    @apply text-[11px] text-slate-400 leading-relaxed mt-2 mb-0;
   }
   .settings-note code,
   .settings-callout code {

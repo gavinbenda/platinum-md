@@ -38,7 +38,8 @@
           <!-- Opening the recorder and reading the disc -->
           <div v-if="status === 'connecting'">
             <img src="~@/assets/minidisc-large.png" alt="" class="w-32 h-32 mx-auto mb-4 object-contain animate-pulse drop-shadow-[0_0_14px_rgba(34,211,238,0.45)]">
-            <p class="text-sm text-slate-300 mb-1">Connecting to {{ recorderName || 'the recorder' }}…</p>
+            <p v-if="device.state.activity" class="text-sm text-slate-300 mb-1">{{ device.state.activity }}</p>
+            <p v-else class="text-sm text-slate-300 mb-1">Connecting to {{ recorderName || 'the recorder' }}…</p>
             <div class="flex gap-[2px] h-1 w-32 mx-auto mt-3 mb-6">
               <div v-for="i in 8" :key="'load-' + i" class="flex-1 rounded-full bg-cyan-400/30 animate-shimmer" :style="{ animationDelay: (i * 0.15) + 's' }"></div>
             </div>
@@ -76,6 +77,10 @@
             <p class="text-[11px] text-slate-500 mb-4">Plug one in and it connects by itself.</p>
           </div>
 
+          <button v-if="mode === 'himd' && directUsb && (status === 'error' || status === 'connecting')" @click="useMountedDrive"
+                  class="px-4 py-2 text-[10px] tracking-wider rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition-colors">
+            USE MOUNTED DRIVE
+          </button>
           <button v-if="status !== 'connecting'" @click="rescan"
                   class="px-4 py-2 text-[10px] tracking-wider rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition-colors">
             <i class="fas fa-sync-alt mr-1"></i> {{ status === 'absent' ? 'CHECK AGAIN' : 'TRY AGAIN' }}
@@ -239,36 +244,32 @@
         <i class="fas fa-download text-[9px] leading-none relative -top-px"></i><span class="leading-none">Download</span>
       </button>
       <template v-if="info.device">
-        <span class="text-[9px] text-red-800 font-black uppercase tracking-wider whitespace-nowrap">{{ storagePercent }}% used</span>
+        <span class="text-[9px] text-red-800 font-black uppercase tracking-wider whitespace-nowrap">{{ storage.percent === null ? '—' : storage.percent + '% used' }}</span>
         <div class="flex-1 h-1 bg-red-900/30 overflow-hidden">
-          <div class="h-full bg-red-500 transition-all duration-1000" :class="{ 'animate-pulse': isBusy }" :style="{ width: storagePercent + '%' }"></div>
+          <div class="h-full bg-red-500 transition-all duration-1000" :class="{ 'animate-pulse': isBusy }" :style="{ width: (storage.percent || 0) + '%' }"></div>
         </div>
-        <span class="text-[9px] text-red-400 font-black whitespace-nowrap">{{ device.state.activity || freeText }}</span>
+        <span class="text-[9px] text-red-400 font-black whitespace-nowrap">{{ device.state.activity || storage.freeText }}</span>
       </template>
       <span v-else class="flex-1"></span>
-      <div class="flex items-center gap-2">
-        <span class="w-1.5 h-1.5 rounded-full" :class="info.device ? 'bg-red-500 shadow-[0_0_6px_#ef4444]' : 'bg-slate-700'"></span>
-        <span class="text-[9px] font-black uppercase tracking-wider" :class="info.device ? 'text-red-400' : 'text-slate-600'">{{ info.device ? 'Connected' : 'Offline' }}</span>
-      </div>
     </footer>
   </section>
 </template>
 
 <script>
 import bus from '@/bus'
+import { beginBatch } from '@/device/batch'
 import { convertAudio, ensureDirSync } from '@/common'
 import { needsServiceModeDownload } from '@/deviceIDs'
 import { device, start as startDevice, discLocked } from '@/device'
 import { history } from '@/history'
 import { parseTime, formatDuration } from '@/tracklist'
+import { storageMeter } from '@/discspace'
 import { parseTrackTitle } from '@/titles'
 import { groupTracks, renameGroup, ungroup, afterTracksDeleted, afterTrackMoved } from '@/groups'
 import TrackListModal from './TrackListModal'
 import path from 'path'
-const fs = require('fs-extra')
-const checkDiskSpace = require('check-disk-space')
+const { saveDownload } = require('@/downloads')
 const homedir = require('os').homedir()
-const del = require('del')
 const Store = require('electron-store')
 const store = new Store()
 const errorText = error => (error && error.message) || String(error)
@@ -307,9 +308,8 @@ export default {
       downloadOffered: false,
       useSonicStageNos: true,
       progress: 'Idle',
-      himdPath: '',
-      himdAccessMode: 'filesystem',
       mode: 'md',
+      directUsb: false,
       mdEngine: 'netmd-js',
       packageError: false,
       isEditingDisc: false,
@@ -375,7 +375,7 @@ export default {
       if (this.noDisc) return this.info.device + ' · No disc'
       if (this.selected.length) return this.selected.length + ' selected'
       const count = this.tracks.length + (this.tracks.length === 1 ? ' track' : ' tracks')
-      const free = this.freeText
+      const free = this.storage.freeText
       return [this.info.device, count, free].filter(Boolean).join(' · ')
     },
     // "00:32:17+009" from netmd-js as "32:17 free"; Hi-MD reports bytes ("1.2 GB")
@@ -410,20 +410,12 @@ export default {
     hasNamedGroups () {
       return this.groups.some(group => group.name)
     },
-    freeText () {
-      const free = this.info.availableTime
-      if (!free) return ''
-      return (/\d:\d/.test(free) ? formatDuration(parseTime(free)) : free) + ' free'
-    },
-    storagePercent () {
-      const used = parseTime(this.info.recordedTime)
-      const avail = parseTime(this.info.availableTime)
-      const total = used + avail
-      if (total <= 0) return 0
-      return Math.round((used / total) * 100)
+    storage () {
+      return storageMeter(this.info)
     }
   },
   mounted () {
+    this.readConfig()
     bus.$on('netmd-status', (data) => {
       if ('isBusy' in data) {
         this.busBusy = data.isBusy
@@ -481,16 +473,6 @@ export default {
       if (this.transferTarget && !this.groups.some(group => group.name === this.transferTarget)) {
         this.transferTarget = null
         bus.$emit('netmd-status', { transferTarget: null })
-      }
-      // In Hi-MD filesystem mode the free space comes from the mounted drive
-      if (this.mode === 'himd' && this.himdAccessMode !== 'direct' && this.himdPath) {
-        checkDiskSpace(this.himdPath).then((discspace) => {
-          this.info.device = 'Hi-MD: ' + this.himdPath
-          bus.$emit('netmd-status', { freeSpace: discspace.free })
-          this.info.availableTime = this.formatBytes(discspace.free)
-        }).catch((error) => {
-          console.warn('Could not stat Hi-MD volume:', error.message)
-        })
       }
     },
     rescan: function () {
@@ -873,6 +855,9 @@ export default {
     },
     downloadTracks: async function () {
       if (this.selected.length < 1) return
+      const batch = beginBatch()
+      if (!batch) return
+      this.expectedDisc = device.state.disc
       bus.$emit('netmd-status', { isBusy: true })
       const selectedTracks = JSON.parse(JSON.stringify(this.selected))
       // Disc and track titles are labels, not filesystem paths.
@@ -885,27 +870,16 @@ export default {
       try {
         ensureDirSync(downloadPath)
         for (const track of selectedTracks) {
+          if (batch.stopped) break
           const trackno = track.no + 1
           bus.$emit('netmd-status', { progress: 'Downloading track ' + trackno })
           const historyTitle = track.name.trim() || 'Track ' + trackno
           try {
-            const downloadFile = await this.fetchTrack(downloadPath, trackno, safeName(track.name), track.format)
-            if (!downloadFile) throw new Error('Download failed')
-            lastSaved = downloadFile
-            if (downloadFile && this.downloadFormat !== 'RAW') {
-              const outputFile = downloadFile.slice(0, -path.extname(downloadFile).length) + '.' + this.downloadFormat.toLowerCase()
-              // ATRAC3 downloads already have a .wav extension. Decode to a
-              // separate file so ffmpeg never overwrites its own input.
-              const samePath = path.resolve(outputFile).toLowerCase() === path.resolve(downloadFile).toLowerCase()
-              const conversionFile = samePath ? outputFile + '.converted.' + this.downloadFormat.toLowerCase() : outputFile
-              await convertAudio(downloadFile, conversionFile, this.downloadFormat, this.downloadTags(track))
-              lastSaved = outputFile
-              if (samePath) {
-                await fs.move(conversionFile, outputFile, { overwrite: true })
-              } else {
-                del.sync([downloadFile], { force: true })
-              }
-            }
+            const prefix = this.useSonicStageNos ? String(trackno).padStart(3, '0') + '-' : ''
+            const format = this.downloadFormat
+            lastSaved = await saveDownload(downloadPath, prefix + safeName(track.name), format,
+              stage => this.fetchTrack(stage, trackno, track.format),
+              (raw, output) => convertAudio(raw, output, format, this.downloadTags(track)))
             history().record('download', { title: historyTitle, ok: true })
           } catch (error) {
             history().record('download', { title: historyTitle, ok: false, error: errorText(error) })
@@ -913,13 +887,14 @@ export default {
           }
         }
         // Show where they went, with the last file selected (Finder/Explorer)
-        if (lastSaved && store.get('openAfterDownload', true) !== false) {
+        if (!batch.stopped && lastSaved && store.get('openAfterDownload', true) !== false) {
           try { require('electron').shell.showItemInFolder(lastSaved) } catch (error) { console.warn('Could not open the download folder:', error.message) }
         }
       } catch (error) {
         console.error('Download failed:', error)
         bus.$emit('netmd-status', { progress: 'Download failed', error: error.message || String(error) })
       } finally {
+        batch.finish()
         bus.$emit('netmd-status', { progress: 'Idle', isBusy: false })
       }
     },
@@ -945,11 +920,13 @@ export default {
         tracks: albumTracks.length
       }
     },
-    fetchTrack: async function (downloadPath, trackNo, trackName, trackFormat) {
+    fetchTrack: async function (downloadPath, trackNo, trackFormat) {
       const extensions = {
         AT3: '.at3',
         ATRAC3: '.at3',
         'AT3+': '.oma',
+        'Hi-SP': '.oma',
+        'Hi-LP': '.oma',
         ATRAC3PLUS: '.oma',
         LP2: '.at3',
         LP4: '.at3',
@@ -959,24 +936,15 @@ export default {
         SP: '.aea'
       }
       const extension = extensions[trackFormat] || '.aea'
-      const prefix = this.useSonicStageNos ? `00${trackNo}`.slice(-3) + '-' : ''
-      const downloadFile = path.join(downloadPath, prefix + trackName + extension)
+      const downloadFile = path.join(downloadPath, 'recording' + extension)
       const resolvedFile = await device.run('Downloading track ' + trackNo, (engine, tick) => engine.recvTrack(trackNo, downloadFile, (progressPercent) => {
         tick()
         bus.$emit('netmd-status', { progress: 'Downloading track ' + trackNo, progressPercent })
-      }, { factoryMode: this.factoryDownload }), { kind: 'download' })
+      }, { factoryMode: this.factoryDownload }), { kind: 'download', expectedDisc: this.expectedDisc })
       return resolvedFile || downloadFile
     },
     showHelp: function () {
       bus.$emit('show-troubleshooter')
-    },
-    formatBytes: function (bytes, decimals = 2) {
-      if (bytes === 0) return '0 Bytes'
-      const k = 1024
-      const dm = decimals < 0 ? 0 : decimals
-      const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
-      const i = Math.floor(Math.log(bytes) / Math.log(k))
-      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
     },
     // Downloading works on the MZ-RH1/M200 and Hi-MD, and on other Sony/Aiwa
     // portables when factory-mode downloads are switched on
@@ -989,7 +957,11 @@ export default {
     offerServiceModeDownload: function () {
       bus.$emit('show-settings', { tab: 'Experiments', notice: { kind: 'download', recorder: this.connectedName } })
     },
+    useMountedDrive () {
+      bus.$emit('use-mounted-drive')
+    },
     readConfig: function () {
+      this.directUsb = store.get('himdAccessMode', 'filesystem') === 'direct'
       this.factoryDownload = store.get('factoryDownload', false) === true
       this.$nextTick(() => this.updateDownloadable())
       if (store.has('downloadDir')) {
@@ -1007,12 +979,6 @@ export default {
       }
       if (store.has('mdEngine')) {
         this.mdEngine = store.get('mdEngine')
-      }
-      if (store.has('himdPath')) {
-        this.himdPath = store.get('himdPath')
-      }
-      if (store.has('himdAccessMode')) {
-        this.himdAccessMode = store.get('himdAccessMode')
       }
     }
   }

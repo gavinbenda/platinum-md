@@ -48,8 +48,7 @@ Vue.filter('timeFormat', function (duration) {
 
 /* eslint-disable no-new */
 new Vue({
-  components: { App },
   router,
   store,
-  template: '<App/>'
+  render: h => h(App)
 }).$mount('#app')

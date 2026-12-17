@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Hardware test suite: drives the real app against a connected recorder.
 //
-//   npm run test:hardware                  everything this recorder supports
+//   npm run test:hardware                  ordinary recorder tests
+//   npm run test:hardware -- --sp-album    ONLY the experimental N910 test, leaves tracks on an empty disc
 //   npm run test:hardware -- --only groups  cases whose id matches
 //   npm run test:hardware -- --no-manual    skip steps that need hands
 //   npm run test:hardware -- --list         list the cases
@@ -11,13 +12,16 @@
 // Close any running dev copy of the app first: only one can own the recorder.
 const net = require('net')
 const readline = require('readline')
-const { launch, sleep } = require('./app')
+const { launch, sleep, PORT } = require('./app')
 const { makeFixtures, readTags } = require('./fixtures')
 const cases = require('./cases')
 
 const args = process.argv.slice(2)
 const flag = name => args.includes(name)
 const only = args.includes('--only') ? new RegExp(args[args.indexOf('--only') + 1]) : null
+const albumOnly = flag('--sp-album')
+if (only && only.source.includes('spalbum')) throw new Error('Use --sp-album by itself for the N910 trial')
+if (albumOnly && (only || flag('--erase'))) throw new Error('--sp-album must run alone, without --only or --erase')
 const manualAllowed = !flag('--no-manual')
 
 const c = { green: s => `\x1b[32m${s}\x1b[0m`, red: s => `\x1b[31m${s}\x1b[0m`, dim: s => `\x1b[2m${s}\x1b[0m`, bold: s => `\x1b[1m${s}\x1b[0m` }
@@ -56,6 +60,7 @@ function capabilities (s) {
 }
 
 async function main () {
+  if (await portInUse(PORT)) throw new Error('Hardware test port ' + PORT + ' is already in use. Close the previous test app first.')
   if (await portInUse(9080)) {
     console.error('The app\'s dev server is already running (port 9080). Close the running dev copy first: only one copy can own the recorder.')
     process.exit(2)
@@ -67,7 +72,7 @@ async function main () {
     // Wait for the recorder
     let s
     for (let i = 0; i < 90; i++) {
-      s = await app.page(h => ({ ...h.summary(), himdAccessMode: h.disc.himdAccessMode }))
+      s = await app.page(h => ({ ...h.summary(), himdAccessMode: h.landing.himdAccessMode }))
       if (['ready', 'no-disc', 'error', 'unresponsive', 'wrong-mode'].includes(s.status)) break
       if (s.status === 'absent' && i === 10 && manualAllowed) await ask('No recorder found. Connect one and press Enter… ')
       await sleep(1000)
@@ -75,7 +80,11 @@ async function main () {
     if (s.status !== 'ready') throw new Error(`The recorder isn't ready (${s.status}${s.error ? ': ' + s.error : ''})`)
     console.log(c.bold(`\n${s.recorder}, ${s.mode === 'himd' ? 'Hi-MD' : 'MD'} mode, disc "${s.title || 'untitled'}" with ${s.tracks.length} tracks\n`))
 
-    if (s.mode === 'md') {
+    if (albumOnly) {
+      if (s.mode !== 'md' || s.recorder !== 'Sony MZ-N910' || s.tracks.length || s.locked) {
+        throw new Error('SP album trial requires a blank writable MD in an MZ-N910')
+      }
+    } else if (s.mode === 'md') {
       if (s.locked) {
         if (!manualAllowed) throw new Error('The disc is locked (record-protect tab).')
         await ask('The disc is locked. Slide its record-protect tab so the hole is covered, put it back in, and press Enter… ')
@@ -93,22 +102,36 @@ async function main () {
     const expect = (ok, message) => { if (!ok) throw new Error(message) }
 
     for (const k of cases) {
+      if (albumOnly !== (k.id === 'md.transfer.spalbum')) continue
       if (only && !only.test(k.id)) continue
       // Checked before each case: the recorder can change mode during a run
-      const caps = capabilities(await app.page(h => ({ ...h.summary(), himdAccessMode: h.disc.himdAccessMode })))
+      const caps = capabilities(await app.page(h => ({ ...h.summary(), himdAccessMode: h.landing.himdAccessMode })))
       const missing = k.needs.filter(need => !caps[need])
       if (missing.length) { results.push({ k, skipped: 'needs ' + missing.join(', ') }); continue }
       if (k.manual && !manualAllowed) { results.push({ k, skipped: 'needs hands (--no-manual)' }); continue }
       const started = Date.now()
       process.stdout.write(`  ${k.id.padEnd(30)} `)
       try {
+        const offset = app.output.length
         await k.run({ page: app.page, prompt, expect, fixtures, readTags })
+        if (k.id === 'md.transfer.fastersp') {
+          const log = app.output.slice(offset).join('\n')
+          if (/faster SP: not (supported|for)/.test(log)) {
+            console.log(c.dim('SKIP  Recorded in regular SP'))
+            results.push({ k, skipped: 'recorder does not support Faster SP' })
+            continue
+          }
+          expect(log.includes('faster SP: on') && log.includes('faster SP: off'), 'Faster SP activation and removal were not confirmed')
+        }
         const seconds = ((Date.now() - started) / 1000).toFixed(1)
         console.log(c.green('PASS') + c.dim(`  ${k.title} (${seconds}s)`))
         results.push({ k, ok: true })
       } catch (error) {
         console.log(c.red('FAIL') + `  ${k.title}\n      ${c.red(error.message.split('\n')[0])}`)
         results.push({ k, ok: false, error })
+        if (albumOnly) {
+          for (const line of app.output.filter(line => /upload-track:|upload-done|upload-error|\[utility\]|Transfer failed/.test(line)).slice(-16)) console.log(line)
+        }
         // Leave nothing half-open for the next case
         await app.page(h => h.closeModals()).catch(() => {})
         const state = await app.page(h => h.state.status).catch(() => 'gone')
@@ -120,7 +143,7 @@ async function main () {
     }
   } finally {
     // Closing releases the recorder first (main logs how)
-    if (!only || only.test('app.close')) {
+    if (!albumOnly && (!only || only.test('app.close'))) {
       await app.close()
       const released = app.output.find(line => /\[main\] closing:/.test(line)) || ''
       const ok = /recorder released/.test(released)

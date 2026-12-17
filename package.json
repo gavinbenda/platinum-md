@@ -1,6 +1,6 @@
 {
   "name": "platinum-md",
-  "version": "2.0.0-alpha.3",
+  "version": "2.0.0-alpha.4",
   "author": "Gavin Benda",
   "description": "A Gui for NetMD",
   "license": "MIT",
@@ -10,6 +10,7 @@
     "build:dir": "node .electron-vue/build.js && electron-builder --dir",
     "build:clean": "cross-env BUILD_TARGET=clean node .electron-vue/build.js",
     "build:web": "cross-env BUILD_TARGET=web node .electron-vue/build.js",
+    "predev": "node scripts/build-himd.js",
     "dev": "node .electron-vue/dev-runner.js",
     "lint": "eslint --ext .js,.vue src test",
     "lint:fix": "eslint --ext .js,.vue --fix src test",
@@ -20,7 +21,7 @@
     "unit": "karma start test/unit/karma.conf.js",
     "test:encoder": "node --test test/encoder/encoder.test.js test/encoder/pipeline.test.js",
     "test:gapless": "node --test test/gapless/gapless.test.js",
-    "test:app": "node --test test/tracklist/tracklist.test.js test/tracklist/titles.test.js test/tracklist/discspace.test.js test/tracklist/groups.test.js test/device/orchestrator.test.js test/history/history.test.js test/plex/plex.test.js test/cd/discid.test.js test/cd/backends.test.js test/updater/releases.test.js",
+    "test:app": "node --test test/device/himd.test.js test/tracklist/tracklist.test.js test/tracklist/titles.test.js test/tracklist/discspace.test.js test/tracklist/groups.test.js test/device/orchestrator.test.js test/device/safety.test.js test/history/history.test.js test/plex/plex.test.js test/cd/discid.test.js test/cd/backends.test.js test/updater/releases.test.js test/updater/mac.test.js test/updater/linux.test.js",
     "test:encoder:electron": "electron test/encoder/electron-smoke.js",
     "test:hardware": "node test/hardware/run.js",
     "build:ffmpeg": "bash scripts/build-ffmpeg.sh"
@@ -34,14 +35,18 @@
     "asarUnpack": [
       "**/*.node",
       "resources/atracdenc-wasm/**",
-      "resources/atrac-encoder/**"
+      "resources/atrac-encoder/**",
+      "resources/hisp-encoder/**"
     ],
     "files": [
       "dist/electron/**/*",
+      "licenses/**",
       "resources/netmd-upload-utility.js",
       "resources/himd-usb-helper.js",
+      "resources/himd-native.js",
       "resources/atracdenc-wasm/**",
       "resources/atrac-encoder/**",
+      "resources/hisp-encoder/**",
       "!node_modules/koffi/{src,vendor,doc}/**",
       "!node_modules/koffi/build/koffi/{freebsd_*,openbsd_*,musl_*,linux_armhf,linux_ia32,linux_loong64,linux_riscv64d,win32_ia32}/**",
       "!**/node_modules/**/*.{map,d.ts,d.ts.map}",
@@ -177,12 +182,11 @@
     "cfonts": "^2.8.6",
     "chai": "^4.1.2",
     "chalk": "^4.1.2",
-    "check-disk-space": "^2.1.0",
     "copy-webpack-plugin": "^12.0.0",
     "cross-env": "^7.0.3",
     "css-loader": "^6.10.0",
     "del": "^6.1.1",
-    "electron": "^28.3.0",
+    "electron": "45.7.0",
     "electron-builder": "^24.13.0",
     "electron-devtools-installer": "^3.2.0",
     "eslint": "^8.57.0",

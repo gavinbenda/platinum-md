@@ -3,6 +3,7 @@
 // device.state and call device.run(); nothing else talks to an engine.
 import Vue from 'vue'
 import bus from '@/bus'
+import { directReady, authorizeDirect } from '@/netmd/engines/himdJsEngine'
 import { getEngine } from '@/netmd/engines'
 import { identifyDevice } from '@/deviceIDs'
 import usbDetect from '@/usb-device-monitor'
@@ -29,10 +30,7 @@ function engineSettings () {
 }
 
 let settings = engineSettings()
-// The Hi-MD drive: the chosen one while it's mounted, else whichever mounted
-// drive is a Hi-MD disc (it can mount a few seconds after the recorder appears)
-const himdPathFor = s => isHiMdRoot(s.himdPath) ? s.himdPath : (findHiMdVolume() || s.himdPath)
-const engineFor = s => getEngine(s.mode, s.mdEngine, s.mode === 'himd' ? himdPathFor(s) : s.himdPath, s.himdAccessMode)
+const engineFor = (s, volume) => getEngine(s.mode, s.mdEngine, volume || s.himdPath, s.himdAccessMode)
 
 // Known recorders on USB right now
 function recorders () {
@@ -47,7 +45,13 @@ function recorders () {
 }
 
 const device = createOrchestrator({
-  engine: () => engineFor(settings),
+  engine: volume => engineFor(settings, volume),
+  mountedMode: () => settings.mode === 'himd' && settings.himdAccessMode === 'filesystem',
+  directMode: () => settings.mode === 'himd' && settings.himdAccessMode === 'direct' && process.platform === 'darwin',
+  directReady,
+  authorizeDirect,
+  findVolume: () => findHiMdVolume(settings.himdPath),
+  volumeReady: isHiMdRoot,
   mode: () => settings.mode,
   recorders,
   observe: Vue.observable,
@@ -98,9 +102,16 @@ function start () {
   if (started) return
   started = true
   usbDetect.startMonitoring()
-  // Right after a removal the device can still be listed for a moment
-  usbDetect.on('add', () => device.usbChanged())
-  usbDetect.on('remove', () => setTimeout(() => device.usbChanged(), 300))
+  // USB release can report detach and attach in quick succession. Read
+  // the final list once and ignore unrelated peripherals entirely.
+  let usbTimer
+  const changed = ({ vendorId, productId }) => {
+    if (!identifyDevice(vendorId, productId)) return
+    clearTimeout(usbTimer)
+    usbTimer = setTimeout(() => device.usbChanged(), settings.mode === 'himd' ? 600 : 300)
+  }
+  usbDetect.on('add', changed)
+  usbDetect.on('remove', changed)
   // The user may have swapped the disc while away from the window
   window.addEventListener('focus', () => device.checkDisc())
   // Only settings that change which recorder or engine to use reconnect
@@ -108,17 +119,36 @@ function start () {
     const next = engineSettings()
     if (JSON.stringify(next) === JSON.stringify(settings)) return
     const previous = engineFor(settings)
+    const sameMode = settings.mode === next.mode
+    const unchanged = next.mode === 'md'
+      ? next.mdEngine === settings.mdEngine
+      : next.himdAccessMode === settings.himdAccessMode && (next.himdAccessMode === 'direct' || next.himdPath === settings.himdPath)
     settings = next
+    if (sameMode && unchanged) return
     device.reconfigure(previous)
   })
   // Tearing the window down with the recorder open aborts it (libusb asserts
   // in its close), so before closing or reloading main asks for it to be
   // released (src/main/index.js releaseRecorder) and waits
-  require('electron').ipcRenderer.on('app-closing', async () => {
-    await Promise.race([device.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3000))])
-    usbDetect.stopMonitoring()
-    require('electron').ipcRenderer.send('app-closing-done')
+  const { ipcRenderer } = require('electron')
+  const { finishForClose } = require('./batch')
+  ipcRenderer.on('app-closing', async (_event, forUpdate) => {
+    try {
+      // A restart must never request cancellation, even between tracks.
+      if (forUpdate && [STATUS.CONNECTING, STATUS.TRANSFERRING, STATUS.WORKING].includes(device.state.status)) {
+        return ipcRenderer.send('app-closing-done', false)
+      }
+      const ready = await finishForClose(() => forUpdate ? false : ipcRenderer.invoke('confirm-stop-batch'))
+      if (!ready) return ipcRenderer.send('app-closing-done', false)
+      await device.close()
+      usbDetect.stopMonitoring()
+      ipcRenderer.send('app-closing-done', true)
+    } catch (error) {
+      console.error('Recorder release failed:', error)
+      ipcRenderer.send('app-closing-done', false)
+    }
   })
+  ipcRenderer.send('recorder-ready')
   device.start()
 }
 

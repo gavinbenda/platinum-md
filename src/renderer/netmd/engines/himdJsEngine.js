@@ -2,6 +2,8 @@ import fs from 'fs'
 
 const {
   BLOCK_SIZE,
+  HIMD_AUDIO_SIZE,
+  getBytesPerFrame,
   DevicesIds,
   HiMD,
   HiMDKBPSToFrameSize,
@@ -28,7 +30,8 @@ export const HIMD_ACCESS_FILESYSTEM = 'filesystem'
 export const HIMD_ACCESS_DIRECT = 'direct'
 
 // Map himd-js codec names to the labels the UI's download logic expects
-const CODEC_DISPLAY = { AT3: 'AT3', 'A3+': 'AT3+', PCM: 'LPCM', MP3: 'MP3' }
+const hiMdFormat = require('./himd-format')
+const openAppendStream = require('./himd-append')
 const DUMP_EXTENSIONS = { MP3: 'mp3', WAV: 'wav', OMA: 'oma' }
 
 function secondsToTime (seconds) {
@@ -91,7 +94,7 @@ function formatTrack (track) {
     no: track.index,
     name: track.title || ' ',
     time: secondsToTime(track.duration),
-    format: CODEC_DISPLAY[track.encoding] || track.encoding,
+    format: hiMdFormat(track),
     bitrate: track.bitrate ? track.bitrate + 'kbps' : '-',
     protect: 'UnProt'
   }
@@ -153,20 +156,41 @@ function detachKernelDriver (legacyDevice) {
 let helperClient = null
 const needsHelper = () => process.platform === 'darwin' && typeof process.getuid === 'function' && process.getuid() !== 0
 
-async function openViaHelper () {
-  if (!helperClient || helperClient.closed) {
+let authorizing = null
+
+export async function directReady () {
+  if (directConnection || !needsHelper()) return true
+  const recorder = findHiMdUsbDevice()
+  return !!recorder && require('../../../../resources/himd-native').ready(recorder.deviceDescriptor.idProduct)
+}
+
+// Asking for permission must not claim a device. The orchestrator checks
+// that the same mode is still selected before opening it.
+export async function authorizeDirect () {
+  if (!needsHelper() || (helperClient && !helperClient.closed)) return
+  if (!authorizing) {
     const { ipcRenderer } = require('electron')
-    helperClient = await connectHelper(await ipcRenderer.invoke('himd-helper-start'))
+    authorizing = ipcRenderer.invoke('himd-helper-start')
+      .then(connectHelper)
+      .then(client => { helperClient = client })
+      .finally(() => { authorizing = null })
   }
+  await authorizing
+}
+
+async function openViaHelper () {
+  await authorizeDirect()
   const device = await ProxyUSBDevice.open(helperClient)
+  // The native helper already owns the interface. A USB device reset
+  // here would invalidate its pipes and trigger another plug event.
   try {
-    await device.reset()
+    const filesystem = new UMSCHiMDFilesystem(device)
+    await filesystem.init()
+    return { device, filesystem }
   } catch (error) {
-    // Some devices reject the reset; not fatal
+    await device.close().catch(() => {})
+    throw error
   }
-  const filesystem = new UMSCHiMDFilesystem(device)
-  await filesystem.init()
-  return { device, filesystem }
 }
 
 async function openDirectConnection () {
@@ -280,6 +304,19 @@ function withHiMd (himdPath, accessMode, fn) {
   })
 }
 
+const { writeDump } = require('../../downloads')
+const { checkHiMdSpace } = require('../../discspace')
+
+async function spaceOnDisc (filesystem, accessMode, root) {
+  if (accessMode === HIMD_ACCESS_DIRECT) return filesystem.statFilesystem()
+  const { bavail, blocks, bfree, bsize } = await fs.promises.statfs(root)
+  return { left: bavail * bsize, used: (blocks - bfree) * bsize }
+}
+
+function discId (himd) {
+  return Buffer.from(himd.getDiscId()).toString('hex')
+}
+
 export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTEM) {
   return {
     id: 'himd-js',
@@ -289,11 +326,15 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
       return withHiMd(himdPath, accessMode, async (himd, filesystem) => {
         const tracks = getAllTracks(himd).map(formatTrack)
 
+        let freeBytes = null
+        let usedBytes = null
         let availableTime = ''
         let recordedTime = ''
         try {
-          const stat = await filesystem.statFilesystem()
-          availableTime = formatBytes(stat.left) + ' free'
+          const stat = await spaceOnDisc(filesystem, accessMode, himdPath)
+          freeBytes = stat.left
+          usedBytes = stat.used
+          availableTime = formatBytes(stat.left)
           recordedTime = formatBytes(stat.used)
         } catch (error) {
           // Space stats are cosmetic; ignore failures
@@ -310,7 +351,7 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
               name: track.title || ' ',
               artist: track.artist || '',
               time: secondsToTime(track.duration),
-              type: CODEC_DISPLAY[track.encoding] || track.encoding,
+              type: hiMdFormat(track),
               bitrate: track.bitrate ? track.bitrate + 'kbps' : '-',
               protect: 'UnProt'
             }))
@@ -326,6 +367,9 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
             title: himd.getDiscTitle() || '',
             device: deviceName,
             availableTime,
+            freeBytes,
+            usedBytes,
+            discId: discId(himd),
             recordedTime
           },
           tracks,
@@ -397,8 +441,10 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
     async runAction (action, trackNo = 0) {
       throw new Error('Playback actions are not supported in Hi-MD mode')
     },
-    async sendTrack (file, trackTitle, onProgress, uploadFormat = 'MP3') {
+    async sendTrack (file, trackTitle, onProgress, uploadFormat = 'MP3', { expectedId } = {}) {
       await withHiMd(himdPath, accessMode, async (himd, filesystem) => {
+        if (expectedId && discId(himd) !== expectedId) throw new Error('Hi-MD disc changed before upload.')
+        const { left } = await spaceOnDisc(filesystem, accessMode, himdPath)
         const fileBuffer = fs.readFileSync(file)
         const progressHandler = ({ byte, totalBytes }) => {
           if (!onProgress || !totalBytes) return
@@ -406,7 +452,8 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
         }
 
         if (uploadFormat === 'MP3') {
-          const writeStream = await himd.openWriteStream()
+          checkHiMdSpace(fileBuffer.length, left, null, BLOCK_SIZE, HIMD_AUDIO_SIZE)
+          const writeStream = await openAppendStream(himd)
           await uploadMP3Track(himd, writeStream, toArrayBuffer(fileBuffer), { title: trackTitle }, progressHandler)
           await himd.flush()
           return
@@ -415,7 +462,7 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
         // ATRAC3/PCM tracks are DRM-signed; that needs the SCSI session only
         // available in direct USB mode.
         if (accessMode !== HIMD_ACCESS_DIRECT) {
-          throw new Error('LP2/LP4/PCM uploads require Direct USB access mode (Settings > Device Mode). Filesystem mode supports MP3 only.')
+          throw new Error('Hi-SP/Hi-LP/LP2/LP4/PCM uploads require Direct USB access mode (Settings > Device Mode). Filesystem mode supports MP3 only.')
         }
 
         const { rawData, littleEndian } = extractWavData(fileBuffer)
@@ -425,6 +472,12 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
           // Hi-MD stores LPCM big-endian; WAV input is little-endian
           payload = littleEndian ? convertPcm16LeToBe(rawData) : rawData
           codecInfo = generateCodecInfo('PCM', 64)
+        } else if (uploadFormat === 'Hi-SP' || uploadFormat === 'Hi-LP') {
+          const frameBytes = HiMDKBPSToFrameSize.atrac3plus[uploadFormat === 'Hi-LP' ? 64 : 256]
+          if (!littleEndian || !rawData.length || rawData.length % frameBytes) {
+            throw new Error('Invalid ' + uploadFormat + ' audio frames')
+          }
+          codecInfo = generateCodecInfo('A3+', frameBytes, 2, 44100)
         } else if (uploadFormat === 'LP2' || uploadFormat === 'LP4') {
           const kbps = uploadFormat === 'LP2' ? 132 : 66
           codecInfo = generateCodecInfo('AT3', HiMDKBPSToFrameSize.atrac3[kbps])
@@ -432,7 +485,8 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
           throw new Error('Unsupported Hi-MD upload format: ' + uploadFormat)
         }
 
-        const writeStream = await himd.openWriteStream()
+        checkHiMdSpace(payload.length, left, getBytesPerFrame(codecInfo), BLOCK_SIZE, HIMD_AUDIO_SIZE, uploadFormat === 'PCM')
+        const writeStream = await openAppendStream(himd)
         const session = new HiMDSecureSession(himd, filesystem.driver)
         await session.performAuthentication()
         await uploadMacDependent(himd, session, writeStream, toArrayBuffer(payload), codecInfo, { title: trackTitle }, progressHandler)
@@ -446,22 +500,7 @@ export function createHiMdJsEngine (himdPath, accessMode = HIMD_ACCESS_FILESYSTE
         const dump = dumpTrack(himd, slot)
         const extension = DUMP_EXTENSIONS[dump.format] || 'bin'
         const outputPath = downloadFile.replace(/\.[^./\\]+$/, '') + '.' + extension
-        const handle = fs.createWriteStream(outputPath)
-
-        let written = 0
-        for await (const { data, total } of dump.data) {
-          written += data.length
-          handle.write(Buffer.from(data))
-          if (onProgress && total > 0) {
-            const percent = Math.min(100, Math.floor((written / (total * BLOCK_SIZE)) * 100))
-            onProgress(percent + '%')
-          }
-        }
-
-        await new Promise((resolve, reject) => {
-          handle.end(() => resolve())
-          handle.on('error', reject)
-        })
+        await writeDump(outputPath, dump.data, BLOCK_SIZE, onProgress)
         return outputPath
       })
     }

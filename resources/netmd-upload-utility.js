@@ -5,6 +5,7 @@ const { Worker } = require('worker_threads')
 const { WebUSB } = require('usb')
 const {
   DevicesIds,
+  DiscFormat,
   MDSession,
   MDTrack,
   Wireformat,
@@ -35,15 +36,24 @@ function extractWavData (buffer) {
     return { rawData: buffer, littleEndian: false }
   }
 
+  let stereoPcm = false
   let offset = 12
   while (offset + 8 <= buffer.length) {
     const chunkId = buffer.toString('ascii', offset, offset + 4)
     const chunkSize = buffer.readUInt32LE(offset + 4)
     const chunkDataStart = offset + 8
 
+    if (chunkId === 'fmt ' && chunkSize >= 16 && chunkDataStart + chunkSize <= buffer.length) {
+      stereoPcm = buffer.readUInt16LE(chunkDataStart) === 1 &&
+        buffer.readUInt16LE(chunkDataStart + 2) === 2 &&
+        buffer.readUInt32LE(chunkDataStart + 4) === 44100 &&
+        buffer.readUInt16LE(chunkDataStart + 14) === 16
+    }
     if (chunkId === 'data') {
+      if (chunkDataStart + chunkSize > buffer.length) throw new Error('Truncated WAV data')
       return {
         rawData: buffer.slice(chunkDataStart, chunkDataStart + chunkSize),
+        stereoPcm,
         littleEndian: true
       }
     }
@@ -65,6 +75,22 @@ function convertPcm16LeToBe (buffer) {
 }
 
 function normalizeUploadData (fileBuffer, conversionMode) {
+  if (conversionMode === 'LP2 105') {
+    if (!fileBuffer.length || fileBuffer.length % 304) throw new Error('Invalid LP2 105 frame length')
+    return fileBuffer
+  }
+  if (conversionMode === 'SP Mono') {
+    // PCM on the wire still has two channels. Send the same mix in both.
+    const { rawData, stereoPcm } = extractWavData(fileBuffer)
+    if (!stereoPcm || !rawData.length || rawData.length % 4) throw new Error('SP Mono requires 44.1 kHz 16-bit stereo PCM')
+    const pcm = Buffer.allocUnsafe(rawData.length)
+    for (let i = 0; i < rawData.length; i += 4) {
+      const sample = Math.round((rawData.readInt16LE(i) + rawData.readInt16LE(i + 2)) / 2)
+      pcm.writeInt16BE(sample, i)
+      pcm.writeInt16BE(sample, i + 2)
+    }
+    return pcm
+  }
   if (conversionMode === 'SP') {
     const { rawData, littleEndian } = extractWavData(fileBuffer)
     return littleEndian ? convertPcm16LeToBe(rawData) : rawData
@@ -79,8 +105,13 @@ function toWireFormat (conversionMode) {
       return Wireformat.lp2
     case 'LP4':
       return Wireformat.lp4
-    default:
+    case 'LP2 105':
+      return Wireformat.l105kbps
+    case 'SP':
+    case 'SP Mono':
       return Wireformat.pcm
+    default:
+      throw new Error('Unsupported NetMD format: ' + conversionMode)
   }
 }
 
@@ -115,7 +146,18 @@ async function enableFasterSp (iface) {
   }
 }
 
-async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMode, fasterSp }) {
+async function enableMonoSp (iface) {
+  const name = iface.netMd.getDeviceName() || ''
+  const unsupported = new Error('SP Mono is unavailable on ' + (name || 'this recorder') + '. Select SP stereo or LP2.')
+  if (!/^(Sony MZ-(?:N(?!H)|S1)|Aiwa AM-N)/i.test(name)) throw unsupported
+  const api = require('netmd-exploits')
+  const manager = await api.ExploitStateManager.create(iface, await iface.factory())
+  if (manager.device.isHimd || !api.isCompatible(api.MonoSPUpload, manager.device)) throw unsupported
+  await manager.require(api.MonoSPUpload)
+  return () => manager.unload(api.MonoSPUpload)
+}
+
+async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMode, fasterSp, spAlbum }) {
   console.info('[utility] upload start', { id, trackTitle, conversionMode })
   const fileBuffer = fs.readFileSync(file)
   const rawData = normalizeUploadData(fileBuffer, conversionMode || 'SP')
@@ -160,6 +202,13 @@ async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMo
       throw new Error('No NetMD devices found (is another process using the device?)')
     }
 
+    if (spAlbum && (conversionMode !== 'SP' || fasterSp || iface.netMd.getDeviceName() !== 'Sony MZ-N910' ||
+        await iface.getTrackCount() !== 0 || ((await iface.getDiscFlags()) & require('netmd-js').DiscFlag.writeProtected))) {
+      throw new Error('Gapless SP requires a blank writable MD in the MZ-N910.')
+    }
+    const mono = conversionMode === 'SP Mono'
+    let operationError
+    const disableMono = mono ? await enableMonoSp(iface) : null
     const disableFasterSp = fasterSp && (conversionMode || 'SP') === 'SP' ? await enableFasterSp(iface) : null
     try {
       console.info('[utility] prepareDownload start')
@@ -174,7 +223,7 @@ async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMo
           written = writtenBytes || 0
           if (totalBytes) writeTotal = totalBytes
           emitProgress()
-        })
+        }, mono ? DiscFormat.spMono : undefined)
         console.info('[utility] downloadTrack done')
       } finally {
         try {
@@ -183,9 +232,20 @@ async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMo
           console.warn('[utility] session close failed:', error && error.message)
         }
       }
+    } catch (error) {
+      operationError = error
     } finally {
+      if (disableMono) {
+        try {
+          await disableMono()
+        } catch (error) {
+          const context = operationError ? operationError.message + ' ' : ''
+          operationError = new Error(context + 'SP Mono cleanup failed. Power cycle the recorder and check the disc before retrying. ' + error.message)
+        }
+      }
       if (disableFasterSp) await disableFasterSp().catch(error => console.warn('[utility] faster SP: could not remove:', error && error.message))
     }
+    if (operationError) throw operationError
   } finally {
     // Fully release the device BEFORE reporting completion, so the renderer
     // can reconnect immediately without hitting a busy USB interface.

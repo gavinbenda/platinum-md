@@ -8,8 +8,9 @@ const path = require('path')
 
 exports.default = async function adhocSign (context) {
   if (context.electronPlatformName !== 'darwin') return
-  if (process.env.CSC_LINK || process.env.CSC_NAME) return
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
+  require('./build-himd')(path.join(app, 'Contents/Resources/bin'))
+  if (process.env.CSC_LINK || process.env.CSC_NAME) return
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' })
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' })
 }

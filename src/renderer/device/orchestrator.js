@@ -41,6 +41,10 @@ const DEFAULT_LIMITS = {
   idleDownload: 60000, // the same for a download
   settle: 1500, // after plug-in, before talking to an MD recorder
   settleHiMd: 4000, // Hi-MD recorders take longer to appear
+  mountPoll: 500,
+  reconnectWindow: 12000,
+  modeDebounce: 300,
+  mountWarning: 30000,
   connectAttempts: 3, // a just-plugged-in recorder can refuse the first read
   connectRetryGap: 2000,
   busyChecks: 10, // a recorder still loading a disc refuses checks; after this many in a row, say so
@@ -97,13 +101,17 @@ function createOrchestrator (deps) {
   let queue = Promise.resolve()
   let signature = null // the disc the listing was read from
   let generation = 0 // bumps on unplug/reconfigure; stale work stops updating state
+  let volume = null
+  let recoveringUntil = 0
+  let releasing = false
+  let mountTimer
   let discTimer = null
   let busyChecks = 0 // checks the recorder has refused in a row
   let pending = 0 // operations queued or running
   let stopped = false
 
   const set = changes => Object.assign(state, changes)
-  const isOnline = () => [STATUS.READY, STATUS.NO_DISC].includes(state.status)
+  const isOnline = () => !stopped && [STATUS.READY, STATUS.NO_DISC].includes(state.status)
 
   function enqueue (fn) {
     pending++
@@ -141,7 +149,7 @@ function createOrchestrator (deps) {
   function abandon (label, error) {
     generation++
     stopDiscPoll()
-    const engine = deps.engine()
+    const engine = deps.engine(volume)
     try {
       if (engine.abandon) engine.abandon()
     } catch (e) {
@@ -163,7 +171,7 @@ function createOrchestrator (deps) {
   // Read the disc into the state. Must run inside the queue.
   async function readDisc (label = 'Reading the disc') {
     const gen = generation
-    const engine = deps.engine()
+    const engine = deps.engine(volume)
     const result = await limited(label, limits.read, () => engine.readDisc())
     if (gen !== generation) return
     if (result.busy) throw new BusyError()
@@ -184,54 +192,126 @@ function createOrchestrator (deps) {
     })
   }
 
-  // Open the recorder and read its disc. A recorder that's just been plugged
-  // in can turn the first attempt down, so it gets a few, quietly; only when
-  // they all fail is the failure shown, with its reason.
-  function connect ({ settle = false } = {}) {
+  // Readiness and authorization run outside the recorder queue. Only the
+  // current generation may claim USB or start a disc read.
+  function connect ({ settle = false, recovering = false } = {}) {
+    if (stopped) return Promise.resolve()
     const gen = ++generation
     stopDiscPoll()
-    const { match, other } = present()
-    if (!match) {
-      set({ status: other ? STATUS.WRONG_MODE : STATUS.ABSENT, recorder: other, disc: null, error: null, activity: '', attempt: 0 })
-      return Promise.resolve()
+    volume = null
+    const started = Date.now()
+    recoveringUntil = recovering ? started + limits.reconnectWindow : 0
+    const mounted = deps.mountedMode && deps.mountedMode()
+    let authorized = false
+    let busySince = null
+    const direct = deps.directMode && deps.directMode()
+    set({ status: STATUS.CONNECTING, disc: null, error: null, activity: '', attempt: 0 })
+
+    function retry (activity, delay = limits.mountPoll) {
+      set({ activity })
+      mountTimer = setTimeout(probe, delay)
     }
-    set({ status: STATUS.CONNECTING, recorder: match, disc: null, error: null, activity: '', attempt: 1 })
-    return enqueue(async () => {
+
+    function failed (error) {
       if (gen !== generation) return
-      if (settle) await sleep(match.mode === 'himd' ? limits.settleHiMd : limits.settle)
-      for (let attempt = 1; attempt <= limits.connectAttempts; attempt++) {
-        if (gen !== generation) return
-        set({ attempt })
-        try {
-          await readDisc('Reading the disc')
-          if (gen === generation) record('connect', { device: match.name })
-          return
-        } catch (error) {
+      set({ status: STATUS.ERROR, error: message(error), disc: null, activity: '' })
+      record('error', { action: 'Connecting to the recorder', message: message(error) })
+    }
+
+    async function probe () {
+      if (gen !== generation) return
+      mountTimer = null
+      const { match, other } = present()
+      const elapsed = Date.now() - started
+      if (!match) {
+        if (recovering && !other && elapsed < limits.reconnectWindow) return retry('Waiting for the recorder to reconnect…')
+        set({ status: other ? STATUS.WRONG_MODE : STATUS.ABSENT, recorder: other, activity: '' })
+        return
+      }
+      set({ recorder: match })
+      try {
+        if (mounted) {
+          if (!state.activity) set({ activity: 'Waiting for the Hi-MD drive to mount…' })
+          const root = await limited('Finding the Hi-MD drive', limits.check, deps.findVolume).catch(() => null)
           if (gen !== generation) return
-          if (error instanceof TimeLimitError) return abandon('Reading the disc', error)
-          if (attempt === limits.connectAttempts) {
-            set({ status: STATUS.ERROR, error: message(error), disc: null, activity: '' })
-            record('error', { action: `Reading the disc in ${match.name}`, message: message(error) })
+          if (!root) {
+            if (elapsed >= limits.mountWarning) {
+              return retry('Still waiting for the Hi-MD drive. Check the disc and the drive selected in Settings. Retrying automatically…', limits.mountPoll * 5)
+            }
+            return retry('Waiting for the Hi-MD drive to mount…')
+          }
+          volume = root
+          set({ activity: 'Reading the Hi-MD disc…' })
+        } else if (direct) {
+          if (!state.activity) set({ activity: 'Waiting for the Hi-MD recorder to be ready…' })
+          const ready = await deps.directReady()
+          if (gen !== generation) return
+          if (!ready) {
+            if (elapsed >= limits.mountWarning) return retry('Check that one Hi-MD recorder is connected with a disc inserted. Retrying automatically…', limits.mountPoll * 5)
+            return retry('Waiting for the Hi-MD recorder to be ready…')
+          }
+          if (!authorized) {
+            set({ activity: 'Waiting for Direct USB permission from macOS…' })
+            await deps.authorizeDirect()
+            if (gen !== generation) return
+            authorized = true
+          }
+          if (!present().match) return usbChanged()
+          if (!await deps.directReady()) {
+            if (gen === generation) retry('Waiting for the Hi-MD recorder to be ready…')
             return
           }
-          await sleep(limits.connectRetryGap)
+          if (gen !== generation) return
+          if (busySince === null) set({ activity: 'Connecting over Direct USB…' })
+        } else if (settle) {
+          await sleep(match.mode === 'himd' ? limits.settleHiMd : limits.settle)
         }
+        if (gen !== generation) return
+        for (let attempt = 1; attempt <= limits.connectAttempts; attempt++) {
+          if (gen !== generation) return
+          set({ attempt })
+          try {
+            await enqueue(() => gen === generation && readDisc('Reading the disc'))
+            if (gen === generation) record('connect', { device: match.name })
+            return
+          } catch (error) {
+            if (gen !== generation) return
+            if (error instanceof TimeLimitError) return abandon('Reading the disc', error)
+            if (direct && message(error) === 'Spotlight is using the Hi-MD drive.') {
+              if (busySince === null) busySince = Date.now()
+              if (Date.now() - busySince >= 90000) return failed(new Error('Spotlight is still using the Hi-MD drive. Try again shortly or use Mounted drive.'))
+              return retry('Waiting for Spotlight to release the Hi-MD drive. Retrying automatically…', limits.mountPoll * 5)
+            }
+            if (mounted && /ENOENT|ENODEV|ENXIO/.test(message(error))) {
+              volume = null
+              return retry('Waiting for the Hi-MD drive to remount…')
+            }
+            if (attempt === limits.connectAttempts || direct || /Cancelled: Direct USB/.test(message(error))) return failed(error)
+            await sleep(limits.connectRetryGap)
+          }
+        }
+      } catch (error) {
+        failed(error)
       }
-    })
+    }
+    return probe()
   }
 
   // Something on USB was plugged in or out
   function usbChanged () {
-    if (stopped) return Promise.resolve()
+    if (stopped || releasing) return Promise.resolve()
     const { match, other } = present()
     if (!match) {
+      // A delayed detach from releasing Direct USB may arrive after the
+      // new mount probe has already started. Let that probe re-enumerate.
+      if (!other && mountTimer && Date.now() < recoveringUntil) return Promise.resolve()
       if (state.recorder && state.status !== STATUS.ABSENT && state.status !== STATUS.WRONG_MODE) {
         record('disconnect', { device: state.recorder.name })
       }
       generation++
       stopDiscPoll()
       signature = null
-      const engine = deps.engine()
+      const engine = deps.engine(volume)
       // A clean release is fine here: the device is gone, so anything stuck
       // on it fails straight away
       if (engine.disconnect) enqueue(() => engine.disconnect()).catch(() => {})
@@ -247,18 +327,32 @@ function createOrchestrator (deps) {
 
   // Settings changed (mode, engine, Hi-MD path): let go of the old engine,
   // then connect with the new one
-  function reconfigure (previousEngine) {
-    generation++
+  async function reconfigure (previousEngine) {
+    if (stopped) return
+    const gen = ++generation
     signature = null
-    if (previousEngine && previousEngine.disconnect) enqueue(() => previousEngine.disconnect()).catch(() => {})
-    return connect()
+    stopDiscPoll()
+    releasing = true
+    const recovering = state.recorder && state.recorder.mode === 'himd' && deps.mode() === 'himd'
+    set({ status: STATUS.CONNECTING, disc: null, error: null, activity: 'Switching recorder connections…', attempt: 0 })
+    try {
+      if (previousEngine && previousEngine.disconnect) await enqueue(() => previousEngine.disconnect())
+    } catch (error) {
+      // An unplug during release can already have closed the device.
+    }
+    if (gen !== generation) return
+    if (deps.directMode && deps.directMode()) await sleep(limits.modeDebounce)
+    if (gen !== generation) return
+    releasing = false
+    return connect({ recovering })
   }
 
   // The user asked to read the disc again
   function rescan () {
+    if (releasing) return Promise.resolve()
     if (state.status === STATUS.UNRESPONSIVE) {
       // The old connection may still be stuck; only a new one can tell
-      const engine = deps.engine()
+      const engine = deps.engine(volume)
       if (engine.abandon) engine.abandon()
     }
     return connect()
@@ -266,9 +360,10 @@ function createOrchestrator (deps) {
 
   // Has the disc changed since the listing was read? Must run inside the queue.
   async function discChanged () {
-    const engine = deps.engine()
+    const engine = deps.engine(volume)
     if (!engine.discSignature || signature === null) return false
     const now = await limited('Checking the disc', limits.check, () => engine.discSignature())
+    if (now.busy) throw new BusyError()
     return now.signature !== signature
   }
 
@@ -279,7 +374,12 @@ function createOrchestrator (deps) {
     const gen = generation
     return enqueue(async () => {
       if (gen !== generation || !isOnline()) return
-      const engine = deps.engine()
+      const engine = deps.engine(volume)
+      if (volume && deps.volumeReady) {
+        const ready = await limited('Checking the Hi-MD drive', limits.check, () => deps.volumeReady(volume)).catch(() => false)
+        if (gen === generation && !ready) connect()
+        return
+      }
       if (!engine.discSignature) return
       let before = state.status
       try {
@@ -315,6 +415,8 @@ function createOrchestrator (deps) {
   }
 
   function stopDiscPoll () {
+    clearTimeout(mountTimer)
+    mountTimer = null
     clearInterval(discTimer)
     discTimer = null
   }
@@ -325,7 +427,7 @@ function createOrchestrator (deps) {
   //   options:
   //     kind      'edit' (default), 'control', 'transfer' or 'download'
   //     guard     check first that the disc is the one the listing shows
-  //               (default: true for edits and downloads)
+  //               (default: true except for playback)
   //     reread    read the disc afterwards (default: true for edits and
   //               transfers). Also done after a failed edit, since it may have
   //               partly applied.
@@ -334,12 +436,15 @@ function createOrchestrator (deps) {
   // Rejects with the operation's own error; the state shows the outcome.
   function run (label, work, options = {}) {
     const kind = options.kind || 'edit'
-    const guard = options.guard !== undefined ? options.guard : (kind === 'edit' || kind === 'download')
+    const guard = options.guard !== undefined ? options.guard : kind !== 'control'
     const reread = options.reread !== undefined ? options.reread : (kind === 'edit' || kind === 'transfer')
     const gen = generation
     return enqueue(async () => {
       const allowed = state.status === STATUS.READY || (kind === 'control' && state.status === STATUS.NO_DISC)
-      if (gen !== generation || !allowed) throw new Error(notReadyReason())
+      if (stopped || gen !== generation || !allowed) throw new Error(notReadyReason())
+      if ('expectedDisc' in options && options.expectedDisc !== state.disc) {
+        throw new Error('The disc changed during preparation. Check the listing before trying again.')
+      }
       if (guard) {
         let changed
         try {
@@ -348,6 +453,7 @@ function createOrchestrator (deps) {
           if (error instanceof TimeLimitError) abandon('Checking the disc', error)
           throw error
         }
+        if (stopped || gen !== generation) throw new Error(notReadyReason())
         if (changed) {
           set({ status: STATUS.WORKING, activity: 'Reading the new disc' })
           await readDisc('Reading the disc')
@@ -360,7 +466,7 @@ function createOrchestrator (deps) {
       }
       const previous = state.status
       if (kind !== 'control') set({ status: kind === 'transfer' ? STATUS.TRANSFERRING : STATUS.WORKING, activity: label })
-      const engine = deps.engine()
+      const engine = deps.engine(volume)
       const ms = kind === 'transfer' ? limits.idleTransfer : kind === 'download' ? limits.idleDownload : kind === 'control' ? limits.control : limits.edit
       const idle = kind === 'transfer' || kind === 'download'
       let failure = null
@@ -419,7 +525,7 @@ function createOrchestrator (deps) {
   // finish, then release it. Tearing the window down mid-command crashes it.
   function close () {
     stop()
-    const engine = deps.engine()
+    const engine = deps.engine(volume)
     return enqueue(() => engine.disconnect && engine.disconnect())
   }
 

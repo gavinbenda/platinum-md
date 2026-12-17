@@ -338,3 +338,233 @@ test('a locked disc refuses changes up front, and unlocking it is noticed', asyn
   await device.run('Renaming track 1', e => e.renameTrack(0, 'x'))
   assert.strictEqual(rec.disc.tracks[0], 'x')
 })
+
+test('transfer rejects a swap during encoding even if polling already refreshed the listing', async () => {
+  for (const refreshed of [false, true]) {
+    const rec = fakeRecorder()
+    const { device } = make(rec)
+    await device.start()
+    const expectedDisc = device.state.disc
+    rec.disc.title = 'Replacement'
+    if (refreshed) await device.checkDisc()
+    await assert.rejects(device.run('Upload', () => assert.fail('unexpected write'), { kind: 'transfer', expectedDisc }), /changed/)
+  }
+})
+
+function hiMdRecorder (findVolume, mounted = true) {
+  const rec = fakeRecorder()
+  const paths = []
+  const device = createOrchestrator({
+    engine: path => { paths.push(path); return rec.engine },
+    mode: () => 'himd',
+    mountedMode: () => mounted,
+    recorders: () => rec.plugged ? [{ mode: 'himd', name: 'RH1' }] : [],
+    findVolume,
+    volumeReady: async path => (await findVolume()) === path,
+    limits: { discPoll: 0, mountPoll: 2, mountWarning: 0, connectRetryGap: 1 }
+  })
+  return { rec, paths, device }
+}
+
+test('late Hi-MD mount keeps all read attempts and follows remounts without USB events', async t => {
+  let root = null
+  const { device, rec, paths } = hiMdRecorder(async () => root)
+  t.after(() => device.stop())
+  rec.failReads = 2
+  await device.start()
+  assert.match(device.state.activity, /Retrying automatically/)
+  assert.deepStrictEqual(rec.calls, [])
+  root = '/Volumes/NO NAME 1'
+  for (let i = 0; i < 100 && device.state.status !== STATUS.READY; i++) await wait(5)
+  assert.strictEqual(device.state.status, STATUS.READY)
+  assert.deepStrictEqual(paths, [root, root, root])
+  root = null
+  await device.checkDisc()
+  assert.strictEqual(device.state.status, STATUS.CONNECTING)
+  assert.strictEqual(device.state.disc, null)
+  root = '/Volumes/NO NAME'
+  for (let i = 0; i < 100 && device.state.status !== STATUS.READY; i++) await wait(5)
+  assert.strictEqual(device.state.status, STATUS.READY)
+  assert.strictEqual(paths.at(-1), root)
+})
+
+test('a removed Hi-MD recorder cancels delayed detection', async () => {
+  let root = null
+  const { rec, device } = hiMdRecorder(async () => root)
+  await device.start()
+  rec.plugged = false
+  await device.usbChanged()
+  root = '/Volumes/NO NAME'
+  await wait(25)
+  assert.strictEqual(device.state.status, STATUS.ABSENT)
+  assert.deepStrictEqual(rec.calls, [])
+  device.stop()
+})
+
+test('Direct USB bypasses mounts and does not repeat a cancelled authorization', async () => {
+  const { rec, device } = hiMdRecorder(() => assert.fail('unexpected volume scan'), false)
+  let attempts = 0
+  rec.engine.readDisc = async () => { attempts++; throw new Error('Cancelled: Direct USB') }
+  await device.start()
+  assert.strictEqual(attempts, 1)
+  assert.strictEqual(device.state.status, STATUS.ERROR)
+  device.stop()
+})
+
+test('a stale volume result after closing cannot open an engine', async () => {
+  let complete
+  const pending = new Promise(resolve => { complete = resolve })
+  const { rec, device } = hiMdRecorder(() => pending)
+  const connecting = device.start()
+  await wait(1)
+  const closing = device.close()
+  complete('/Volumes/NO NAME')
+  await Promise.all([connecting, closing])
+  assert.deepStrictEqual(rec.calls, [])
+  assert.strictEqual(rec.disconnected, 1)
+})
+
+function switchingRecorder (t) {
+  const rec = fakeRecorder()
+  const options = { direct: false, ready: true, authorized: 0, drive: '/Volumes/Hi-MD' }
+  const device = createOrchestrator({
+    engine: () => rec.engine,
+    mode: () => 'himd',
+    mountedMode: () => !options.direct,
+    directMode: () => options.direct,
+    directReady: async () => options.ready,
+    authorizeDirect: async () => { options.authorized++; await options.prompt },
+    recorders: () => rec.plugged ? [{ mode: 'himd', name: 'RH1' }] : [],
+    findVolume: async () => options.drive,
+    limits: { discPoll: 0, mountPoll: 4, modeDebounce: 5, reconnectWindow: 100 }
+  })
+  t.after(() => device.stop())
+  return { rec, options, device }
+}
+
+async function until (condition) {
+  for (let i = 0; i < 100 && !condition(); i++) await wait(5)
+  assert.ok(condition())
+}
+
+test('Direct USB waits for media before authorization and ignores duplicate arrivals', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  options.direct = true
+  options.ready = false
+  await device.start()
+  await device.usbChanged()
+  assert.strictEqual(options.authorized, 0)
+  assert.deepStrictEqual(rec.calls, [])
+  options.ready = true
+  await until(() => device.state.status === STATUS.READY)
+  assert.strictEqual(options.authorized, 1)
+  assert.deepStrictEqual(rec.calls, ['read'])
+})
+
+test('a late approval cannot claim USB after switching back to mounted', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  let approve
+  options.prompt = new Promise(resolve => { approve = resolve })
+  options.direct = true
+  const connecting = device.start()
+  await until(() => options.authorized === 1)
+  options.direct = false
+  await device.reconfigure(rec.engine)
+  assert.strictEqual(device.state.status, STATUS.READY)
+  approve()
+  await connecting
+  assert.deepStrictEqual(rec.calls, ['read'])
+})
+
+test('rapid mode changes skip the superseded prompt', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  await device.start()
+  options.direct = true
+  const switching = device.reconfigure(rec.engine)
+  options.direct = false
+  await device.reconfigure(rec.engine)
+  await switching
+  assert.strictEqual(options.authorized, 0)
+  assert.deepStrictEqual(rec.calls, ['read', 'read'])
+})
+
+test('returning to mounted waits for release and USB re-enumeration without another event', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  options.direct = true
+  await device.start()
+  options.direct = false
+  await device.reconfigure({
+    async disconnect () {
+      rec.plugged = false
+      await device.usbChanged()
+      assert.strictEqual(device.state.status, STATUS.CONNECTING)
+      assert.strictEqual(device.state.disc, null)
+    }
+  })
+  assert.match(device.state.activity, /reconnect/)
+  await device.usbChanged()
+  assert.strictEqual(device.state.status, STATUS.CONNECTING)
+  rec.plugged = true
+  await until(() => device.state.status === STATUS.READY)
+  assert.deepStrictEqual(rec.calls, ['read', 'read'])
+})
+
+test('a drive lost between detection and reading goes back to mount detection', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  const read = rec.engine.readDisc
+  rec.engine.readDisc = async () => {
+    rec.engine.readDisc = read
+    options.drive = null
+    throw new Error('ENOENT: drive gone')
+  }
+  await device.start()
+  assert.match(device.state.activity, /remount/)
+  options.drive = '/Volumes/Hi-MD 1'
+  await until(() => device.state.status === STATUS.READY)
+})
+
+test('unplugging while macOS asks for permission never claims the recorder', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  let approve
+  options.direct = true
+  options.prompt = new Promise(resolve => { approve = resolve })
+  const connecting = device.start()
+  await until(() => options.authorized === 1)
+  rec.plugged = false
+  await device.usbChanged()
+  approve()
+  await connecting
+  assert.strictEqual(device.state.status, STATUS.ABSENT)
+  assert.deepStrictEqual(rec.calls, [])
+})
+
+test('switching to mounted discards a failed authorization from the old mode', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  let cancel
+  options.direct = true
+  options.prompt = new Promise((resolve, reject) => { cancel = reject })
+  const connecting = device.start()
+  await until(() => options.authorized === 1)
+  options.direct = false
+  await device.reconfigure(rec.engine)
+  cancel(new Error('Cancelled: Direct USB'))
+  await connecting
+  assert.strictEqual(device.state.status, STATUS.READY)
+  assert.strictEqual(device.state.error, null)
+  assert.deepStrictEqual(rec.calls, ['read'])
+})
+
+test('Spotlight delays Direct USB without another authorization or a forced unmount', async t => {
+  const { rec, device, options } = switchingRecorder(t)
+  options.direct = true
+  const read = rec.engine.readDisc
+  rec.engine.readDisc = async () => {
+    rec.engine.readDisc = read
+    throw new Error('Spotlight is using the Hi-MD drive.')
+  }
+  await device.start()
+  assert.match(device.state.activity, /Waiting for Spotlight/)
+  await until(() => device.state.status === STATUS.READY)
+  assert.strictEqual(options.authorized, 1)
+  assert.deepStrictEqual(rec.calls, ['read'])
+})

@@ -34,7 +34,7 @@ app.whenReady().then(async () => {
     ${code}
     const wav = require('fs').readFileSync(${JSON.stringify(wavPath)});
     const results = [];
-    for (const encoder of ['atrac-encoder', 'atracdenc']) {
+    for (const encoder of ['atrac-encoder', 'kai-h', 'atracdenc']) {
       for (const mode of ['LP2', 'LP4']) {
         const raw = await exports.encodeAtrac3(wav, mode, encoder);
         if (!Buffer.isBuffer(raw) || !raw.length) throw new Error('No encoded audio');

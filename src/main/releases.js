@@ -39,7 +39,7 @@ const isPrerelease = version => parseVersion(version).pre.length > 0
 // so people on a stable version aren't moved onto an alpha.
 function newerRelease (releases, current) {
   const candidates = (releases || []).filter(release => release && !release.draft && release.tag_name &&
-    (!release.prerelease || isPrerelease(current)) &&
+    (isPrerelease(current) || (!release.prerelease && !isPrerelease(release.tag_name))) &&
     compareVersions(release.tag_name, current) > 0)
   candidates.sort((a, b) => compareVersions(b.tag_name, a.tag_name))
   return candidates[0] || null

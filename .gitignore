@@ -24,3 +24,4 @@ bench/results/
 # Built by scripts/build-ffmpeg.sh (CI builds them for releases)
 resources/ffmpeg/
 .ffmpeg-build/
+resources/mac/bin/himd-usb

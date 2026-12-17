@@ -83,4 +83,16 @@ function afterTrackMoved (groups, count, from, to, join) {
   return result
 }
 
-module.exports = { groupTracks, renameGroup, ungroup, insertIntoGroup, afterTracksDeleted, afterTrackMoved, normalise, consecutive }
+// On an untitled disc the first entry may be a group such as "1-2;Mix//".
+// Never write that range back as the disc name when editing another group.
+function discNameFrom (raw, fullWidth = false) {
+  if (!raw) return ''
+  const prefix = fullWidth ? '０；' : '0;'
+  const separator = fullWidth ? '／／' : '//'
+  const first = raw.split(separator, 1)[0]
+  if (first.startsWith(prefix)) return first.slice(prefix.length)
+  if (first !== raw && /^[0-9０-９]+(?:[-－][0-9０-９]+)?[;；]/.test(first)) return ''
+  return first
+}
+
+module.exports = { discNameFrom, groupTracks, renameGroup, ungroup, insertIntoGroup, afterTracksDeleted, afterTrackMoved, normalise, consecutive }

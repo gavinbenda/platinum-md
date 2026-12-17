@@ -92,7 +92,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: yarn
 
       - name: Install Linux build dependencies
@@ -119,6 +119,11 @@ jobs:
           # Artifacts don't keep the executable bit
           chmod +x resources/ffmpeg/*/ffmpeg* || true
           ls -R resources/ffmpeg
+
+      - name: Lint and test
+        run: |
+          yarn lint
+          yarn test
 
       - name: Compile main and renderer bundles
         run: node .electron-vue/build.js
@@ -171,6 +176,17 @@ jobs:
           done
           ls -l downloads
 
+      - name: Sign Linux update packages
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          LINUX_UPDATE_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_PRIVATE_KEY }}
+        run: node scripts/sign-linux-updates.js
+
+      # Never advertise an ad-hoc build to the in-app Mac updater.
+      - name: Collect signed Mac update archives and feeds
+        if: runner.os == 'macOS' && env.HAS_MAC_CERT == 'true' && env.APPLE_API_KEY_ID != ''
+        run: node scripts/package-mac-updates.js
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -179,7 +195,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Attach the installers to a draft GitHub release when building from a tag.
+    # Attach installers and Mac update assets to a draft GitHub release when building from a tag.
     # The app's update check (src/main/updater.js) only sees it once published.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -198,4 +214,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: artifacts/*

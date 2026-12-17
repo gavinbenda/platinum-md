@@ -79,6 +79,27 @@ const md = [
   },
   // ---- Transfers ----------------------------------------------------------
   {
+    id: 'md.space',
+    title: 'An oversized track triggers the space warning before any write',
+    needs: ['md'],
+    async run (t) {
+      const blocked = await t.page(async h => {
+        const f = h.files
+        const keep = { files: f.files, selected: f.selected }
+        try {
+          f.files = [{ title: 'Too long', time: 24 * 3600 }]
+          f.selected = f.files.slice()
+          const checking = f.confirmFit()
+          await h.answer('OK')
+          return !(await checking)
+        } finally {
+          Object.assign(f, keep)
+        }
+      })
+      t.expect(blocked, 'the oversized track was accepted')
+    }
+  },
+  {
     id: 'md.transfer.sp.wav',
     title: 'Sends a WAV in SP',
     needs: ['md'],
@@ -108,6 +129,63 @@ const md = [
     needs: ['md'],
     run: t => transfer(t, [t.fixtures.flac], { conversionMode: 'LP4', atracEncoder: 'atrac-encoder', gaplessSP: false }, { added: 1, format: 'LP4' })
   },
+  // Check all three formats before the group and deletion cases remove tracks.
+  ...['FLAC', 'MP3', 'WAV', 'RAW'].map(format => ({
+    id: 'md.download.' + format.toLowerCase(),
+    title: `Downloads one SP, LP2 and LP4 track as ${format}` + (format === 'RAW' ? ' (as recorded)' : ', with tags'),
+    needs: ['md', 'download'],
+    async run (t) {
+      const picks = await t.page(h => ['SP', 'LP2', 'LP4'].map(mode => (h.tracks.find(x => x.format === mode) || {}).no).filter(no => no !== undefined))
+      t.expect(picks.length === 3, 'needs an SP, LP2 and LP4 track on the disc')
+      const files = await download(t, picks, format)
+      t.expect(files.length === 3, `expected 3 files, got ${files.map(f => path.basename(f)).join(', ') || 'none'}`)
+      if (format === 'RAW') {
+        t.expect(files.some(f => f.endsWith('.aea')) && files.filter(f => f.endsWith('.wav')).length === 2, 'expected one .aea (SP) and two .wav (LP2/LP4): ' + files.map(f => path.basename(f)).join(', '))
+        return
+      }
+      t.expect(files.every(f => f.toLowerCase().endsWith('.' + format.toLowerCase())), 'wrong extensions: ' + files.map(f => path.basename(f)).join(', '))
+      for (const file of files) {
+        const tags = t.readTags(file)
+        t.expect(tags.seconds > 5, `${path.basename(file)} is ${tags.seconds}s long`)
+        if (format !== 'WAV') t.expect(tags.title && tags.track, `${path.basename(file)} has no title/track tags: ${JSON.stringify(tags)}`)
+      }
+    }
+  })),
+  {
+    id: 'md.download.collision',
+    title: 'A bracketed download leaves both the original and its neighbour intact',
+    needs: ['md', 'download'],
+    async run (t) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-collision-'))
+      const folder = path.join(dir, 'Collision')
+      fs.mkdirSync(folder)
+      const original = path.join(folder, 'Song [1].flac')
+      const neighbour = path.join(folder, 'Song 1.wav')
+      fs.writeFileSync(original, 'original')
+      fs.writeFileSync(neighbour, 'neighbour')
+      await t.page(async (h, dir) => {
+        const d = h.disc
+        const store = h.store()
+        const open = store.get('openAfterDownload', true)
+        const keep = { info: d.info, selected: d.selected, downloadDir: d.downloadDir, downloadFormat: d.downloadFormat, useSonicStageNos: d.useSonicStageNos }
+        try {
+          store.set('openAfterDownload', false)
+          d.info = { ...d.info, title: 'Collision' }
+          d.downloadDir = dir
+          d.useSonicStageNos = false
+          d.downloadFormat = 'FLAC'
+          d.selected = [{ ...d.tracks.find(track => track.format === 'LP2'), name: 'Song [1]' }]
+          await d.downloadTracks()
+        } finally {
+          Object.assign(d, keep)
+          store.set('openAfterDownload', open)
+        }
+      }, dir)
+      const saved = path.join(folder, 'Song [1] (2).flac')
+      t.expect(t.readTags(saved).seconds > 5, 'no playable second file: ' + fs.readdirSync(folder).join(', '))
+      t.expect(fs.readFileSync(original, 'utf8') === 'original' && fs.readFileSync(neighbour, 'utf8') === 'neighbour', 'existing recordings were changed')
+    }
+  },
   {
     id: 'md.transfer.lp2.atracdenc',
     title: 'Sends in LP2 with the alternative encoder (atracdenc)',
@@ -121,6 +199,38 @@ const md = [
     run: t => transfer(t, t.fixtures.album, { conversionMode: 'LP2', atracEncoder: 'atrac-encoder', gaplessSP: true }, { added: 3, format: 'LP2', names: ['Album Track 1', 'Album Track 2', 'Album Track 3'] })
   },
   {
+    id: 'md.transfer.spalbum',
+    title: 'Record a continuous SP tone, split it and check the downloaded audio',
+    needs: ['md'],
+    async run (t) {
+      await t.page(async (h, paths) => {
+        const s = h.summary()
+        if (s.recorder !== 'Sony MZ-N910' || s.mode !== 'md' || s.tracks.length || s.locked) throw new Error('Expected blank N910')
+        await Promise.all([
+          h.send(paths, { conversionMode: 'SP', gaplessSpAlbum: true }),
+          h.answer('Record and split', 30000)
+        ])
+        if (h.landing.transferError) throw new Error(h.landing.transferError)
+      }, t.fixtures.toneCut)
+      const tracks = await t.page(async h => (await h.readDisc()).tracks)
+      t.expect(tracks.length === 3 && tracks.every((track, i) => track.format === 'SP' && track.name.includes('Cut Tone ' + (i + 1))), JSON.stringify(tracks))
+      const saved = await t.page(h => h.store().get('factoryDownload', false))
+      let files
+      try {
+        await t.page(h => { h.store().set('factoryDownload', true); h.disc.readConfig() })
+        await t.page(h => h.waitFor(() => h.disc.download, 5000, 'Download to be offered'))
+        files = await download(t, tracks.map(track => track.no), 'RAW')
+      } finally {
+        await t.page((h, value) => { h.store().set('factoryDownload', value); h.disc.readConfig() }, saved)
+      }
+      t.expect(files.length === 3 && files.every(file => file.endsWith('.aea')), 'Expected three SP recordings')
+      const pcm = decodeJoined(files.sort())
+      t.expect(Math.abs(pcm.length - 920887) < 44100 && pcm.some(n => Math.abs(n) > 1000), 'Unexpected tone duration or level')
+      const dips = findDips(pcm)
+      t.expect(!dips.length, 'Audio dips: ' + JSON.stringify(dips))
+    }
+  },
+  {
     id: 'md.transfer.gapless.joins',
     title: 'Gapless LP2 plays straight through: a tone cut into 3 tracks has no dip at the joins',
     needs: ['md', 'anyDownload'],
@@ -128,13 +238,13 @@ const md = [
       const fresh = await transfer(t, t.fixtures.toneCut, { conversionMode: 'LP2', atracEncoder: 'atrac-encoder', gaplessSP: true }, { added: 3, format: 'LP2', names: ['Cut Tone 1', 'Cut Tone 2', 'Cut Tone 3'] })
       // Portables that can't send tracks the usual way read them through service mode
       const service = !(await t.page(h => h.summary().canDownload))
-      if (service) await t.page(h => { h.store().set('factoryDownload', true); window.__pmdBus.$emit('config-update') })
+      if (service) await t.page(h => { h.store().set('factoryDownload', true); h.disc.readConfig() })
       let files
       try {
         if (service) await t.page(h => h.waitFor(() => h.disc.download, 5000, 'Download to be offered'))
         files = await download(t, fresh.map(track => track.no), 'RAW')
       } finally {
-        if (service) await t.page(h => { h.store().set('factoryDownload', false); window.__pmdBus.$emit('config-update') })
+        if (service) await t.page(h => { h.store().set('factoryDownload', false); h.disc.readConfig() })
       }
       t.expect(files.length === 3, `expected 3 files, got ${files.length}`)
       const dips = findDips(decodeJoined(files.sort()))
@@ -172,11 +282,12 @@ const md = [
     title: 'Faster SP transfer (Type-S portables)',
     needs: ['md', 'typeS'],
     async run (t) {
+      const previous = await t.page(h => h.store().get('fasterSp', false))
       await t.page(h => h.store().set('fasterSp', true))
       try {
         await transfer(t, [t.fixtures.wav], { conversionMode: 'SP', gaplessSP: false }, { added: 1, format: 'SP' })
       } finally {
-        await t.page(h => h.store().set('fasterSp', false))
+        await t.page((h, value) => h.store().set('fasterSp', value), previous)
       }
     }
   },
@@ -224,6 +335,7 @@ const md = [
     title: 'Groups two tracks',
     needs: ['md'],
     async run (t) {
+      const title = await t.page(h => h.summary().title)
       await t.page(async h => {
         h.disc.selected = h.disc.tracks.filter(track => track.no <= 1)
         await h.disc.groupSelected()
@@ -231,6 +343,7 @@ const md = [
         h.disc.$refs['group-name'].hide()
         await h.disc.confirmGroupName()
       })
+      t.expect((await t.page(h => h.summary().title)) === title, 'grouping changed the disc title')
       const groups = await t.page(h => h.groups)
       t.expect(groups.length === 1 && groups[0].name === 'Group A' && groups[0].tracks.join() === '0,1', JSON.stringify(groups))
     }
@@ -434,39 +547,18 @@ const md = [
     }
   },
   // ---- Downloads ----------------------------------------------------------
-  ...['FLAC', 'MP3', 'WAV', 'RAW'].map(format => ({
-    id: 'md.download.' + format.toLowerCase(),
-    title: `Downloads one SP, LP2 and LP4 track as ${format}` + (format === 'RAW' ? ' (as recorded)' : ', with tags'),
-    needs: ['md', 'download'],
-    async run (t) {
-      const picks = await t.page(h => ['SP', 'LP2', 'LP4'].map(mode => (h.tracks.find(x => x.format === mode) || {}).no).filter(no => no !== undefined))
-      t.expect(picks.length === 3, 'needs an SP, LP2 and LP4 track on the disc')
-      const files = await download(t, picks, format)
-      t.expect(files.length === 3, `expected 3 files, got ${files.map(f => path.basename(f)).join(', ') || 'none'}`)
-      if (format === 'RAW') {
-        t.expect(files.some(f => f.endsWith('.aea')) && files.filter(f => f.endsWith('.wav')).length === 2, 'expected one .aea (SP) and two .wav (LP2/LP4): ' + files.map(f => path.basename(f)).join(', '))
-        return
-      }
-      t.expect(files.every(f => f.toLowerCase().endsWith('.' + format.toLowerCase())), 'wrong extensions: ' + files.map(f => path.basename(f)).join(', '))
-      for (const file of files) {
-        const tags = t.readTags(file)
-        t.expect(tags.seconds > 5, `${path.basename(file)} is ${tags.seconds}s long`)
-        if (format !== 'WAV') t.expect(tags.title && tags.track, `${path.basename(file)} has no title/track tags: ${JSON.stringify(tags)}`)
-      }
-    }
-  })),
   {
     id: 'md.download.service',
     title: 'Downloads through service mode (portables that can\'t normally send tracks)',
     needs: ['md', 'serviceDownload'],
     async run (t) {
-      await t.page(h => { h.store().set('factoryDownload', true); window.__pmdBus.$emit('config-update') })
+      await t.page(h => { h.store().set('factoryDownload', true); h.disc.readConfig() })
       try {
         await t.page(h => h.waitFor(() => h.disc.download, 5000, 'Download to be offered'))
         const files = await download(t, [0], 'WAV')
         t.expect(files.length === 1 && t.readTags(files[0]).seconds > 5, 'no playable file: ' + files.join(', '))
       } finally {
-        await t.page(h => { h.store().set('factoryDownload', false); window.__pmdBus.$emit('config-update') })
+        await t.page(h => { h.store().set('factoryDownload', false); h.disc.readConfig() })
       }
     }
   },
@@ -566,11 +658,18 @@ const himd = [
       t.expect(s.status === 'ready', 'not ready: ' + s.status + (s.error ? ' (' + s.error + ')' : ''))
     }
   },
-  ...['MP3', 'LP2', 'PCM'].map(format => ({
+  ...['MP3', 'LP2', 'LP4', 'Hi-SP', 'Hi-LP', 'PCM'].map(format => ({
     id: 'himd.transfer.' + format.toLowerCase(),
     title: `Sends in ${format}` + (format === 'MP3' ? '' : ' (direct USB only)'),
-    needs: ['himd', format === 'MP3' ? 'himd' : 'himdDirect'],
-    run: t => transfer(t, [t.fixtures.flac], { himdUploadFormat: format }, { added: 1 })
+    needs: format === 'MP3' ? ['himd'] : ['himdDirect'],
+    async run (t) {
+      const expected = format === 'PCM' ? 'LPCM' : format
+      const [added] = await transfer(t, [t.fixtures.flac], { himdUploadFormat: format }, { added: 1, format: expected })
+      // Confirm the mode on a fresh read, even when every fixture has the same title.
+      const fresh = await t.page(h => h.readDisc())
+      const track = fresh.tracks.find(x => x.no === added.no)
+      t.expect(track && track.format === expected, 'Expected ' + expected + ' on disc, got ' + (track ? track.format : 'no track'))
+    }
   })),
   {
     id: 'himd.rename',

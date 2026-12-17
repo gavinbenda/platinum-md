@@ -103,20 +103,34 @@ const ATRAC3_FRAME_SAMPLES = 1024
 const ATRAC3_DELAY = 1093
 
 function atrac3TrackFrames (trackSamples, totalFrames, { delay = ATRAC3_DELAY, evenFrames = false } = {}) {
+  // Only the final track can end on a partial LP4 sound group.
+  const step = evenFrames ? 2 : 1
+  if (!trackSamples.length || !Number.isSafeInteger(totalFrames) ||
+    totalFrames < (trackSamples.length - 1) * step + 1 ||
+    trackSamples.some(n => !Number.isSafeInteger(n) || n < 1)) {
+    throw new Error('Gapless LP: insufficient audio for non-empty tracks')
+  }
   const bounds = [0]
   let start = 0
   for (let i = 1; i < trackSamples.length; i++) {
     start += trackSamples[i - 1]
     const exact = (start + delay) / ATRAC3_FRAME_SAMPLES
-    let frame = Math.round(exact)
-    if (evenFrames && (frame - bounds[i - 1]) % 2) {
-      // Move to whichever neighbouring frame is closer to the true boundary
-      frame = exact >= frame ? frame + 1 : frame - 1
-    }
-    bounds.push(Math.min(Math.max(frame, bounds[i - 1] + (evenFrames ? 2 : 1)), totalFrames))
+    const nearest = Math.round(exact / step) * step
+    // Leave one group per remaining split and at least one final frame.
+    const last = Math.floor((totalFrames - 1) / step) * step
+    const latest = last - (trackSamples.length - i - 1) * step
+    bounds.push(Math.min(Math.max(nearest, bounds[i - 1] + step), latest))
   }
   bounds.push(totalFrames)
   return bounds.slice(0, -1).map((first, i) => ({ first, count: Math.max(0, bounds[i + 1] - first) }))
 }
 
-module.exports = { SP_FRAME_BYTES, alignSpTrack, readPcmWav, writePcmWav, atrac3TrackFrames, ATRAC3_FRAME_SAMPLES, ATRAC3_DELAY }
+function savedLpEncoder (value) {
+  return ['atrac-encoder', 'kai-h', 'atracdenc'].includes(value) ? value : 'atrac-encoder'
+}
+
+function supportsGaplessLp (encoder) {
+  return encoder === 'atrac-encoder' || encoder === 'kai-h'
+}
+
+module.exports = { savedLpEncoder, supportsGaplessLp, SP_FRAME_BYTES, alignSpTrack, readPcmWav, writePcmWav, atrac3TrackFrames, ATRAC3_FRAME_SAMPLES, ATRAC3_DELAY }

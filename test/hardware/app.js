@@ -28,11 +28,18 @@ function targets () {
 
 async function launch ({ log = () => {} } = {}) {
   const output = []
+  const args = [`--remote-debugging-port=${PORT}`]
+  if (process.env.PMD_TEST_PROFILE) args.push('--user-data-dir=' + process.env.PMD_TEST_PROFILE)
+  const group = !APP && process.platform !== 'win32'
   const child = APP
-    ? spawn(APP, [`--remote-debugging-port=${PORT}`], { cwd: ROOT, env: process.env })
-    : spawn('npm', ['run', 'dev', '--', `--remote-debugging-port=${PORT}`], { cwd: ROOT, env: process.env })
+    ? spawn(APP, args, { cwd: ROOT, env: process.env })
+    : spawn('npm', ['run', 'dev', '--', ...args], { cwd: ROOT, env: process.env, detached: group })
   const collect = data => {
-    for (const line of String(data).split('\n')) if (line.trim()) output.push(line)
+    for (const line of String(data).split('\n')) {
+      if (!line.trim()) continue
+      output.push(line)
+      if (line.includes('[utility] faster SP')) log(line.trim())
+    }
   }
   child.stdout.on('data', collect)
   child.stderr.on('data', collect)
@@ -97,13 +104,16 @@ async function launch ({ log = () => {} } = {}) {
   log('Starting the app…')
   await connect()
   await ready()
+  // Bootstrap dialogs use animation frames to become visible. An occluded
+  // test window can otherwise stall indefinitely before the confirm button.
+  await evaluate("require('@electron/remote').getCurrentWebContents().setBackgroundThrottling(false)")
 
   async function close () {
     try { await evaluate('setTimeout(() => window.close(), 50); 1') } catch (error) { /* already gone */ }
     for (let i = 0; i < 15 && !output.some(l => /\[main\] closing:/.test(l)); i++) await sleep(500)
     try { ws.close() } catch (error) { /* ignore */ }
-    child.kill()
-    if (!APP) spawn('pkill', ['-f', 'dist/electron/main.js'])
+    if (group && child.exitCode === null) process.kill(-child.pid, 'SIGTERM')
+    else child.kill()
   }
 
   return {
@@ -118,4 +128,4 @@ async function launch ({ log = () => {} } = {}) {
   }
 }
 
-module.exports = { launch, sleep }
+module.exports = { launch, sleep, PORT }

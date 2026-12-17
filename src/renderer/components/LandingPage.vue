@@ -80,7 +80,10 @@
         <div class="flex justify-end">
           <div class="text-right border-l border-cyan-500/10 pl-6">
             <div class="flex items-center justify-end gap-3 text-xs font-bold tracking-widest uppercase whitespace-nowrap" :class="deviceName ? 'text-cyan-400' : 'text-slate-600'">
-              {{ deviceName || 'No device' }}
+              <div class="flex flex-col items-end gap-1.5">
+                <mode-logo :mode="mode" class="text-white"></mode-logo>
+                {{ deviceName || 'No device' }}
+              </div>
               <!-- Transfer mode: click to change it (and the device type) without opening Settings -->
               <div class="relative" ref="modeMenu">
                 <button @click="modeMenuOpen = !modeMenuOpen" :disabled="isBusy" title="Transfer mode"
@@ -95,9 +98,11 @@
                   <div class="flex items-center gap-3 px-4 pt-3 pb-3">
                     <p class="menu-h m-0">Device</p>
                     <div class="flex flex-1 gap-1">
-                      <button v-for="option in [{ value: 'md', label: 'MiniDisc' }, { value: 'himd', label: 'Hi-MD' }]" :key="option.value" @click="mode = option.value"
-                              class="flex-1 py-1.5 text-[10px] font-black uppercase tracking-wider border transition-colors"
-                              :class="mode === option.value ? 'border-cyan-400 bg-cyan-400/10 text-white' : 'border-slate-700 text-slate-400 hover:text-white'">{{ option.label }}</button>
+                      <button v-for="option in [{ value: 'md', label: 'NetMD' }, { value: 'himd', label: 'Hi-MD' }]" :key="option.value" @click="mode = option.value"
+                              class="mode-choice" :aria-label="option.label" :aria-pressed="mode === option.value">
+                        <mode-logo :mode="option.value"></mode-logo>
+                        <i v-if="mode === option.value" class="fas fa-check"></i>
+                      </button>
                     </div>
                   </div>
                   <div class="grid grid-cols-2 border-t border-slate-800">
@@ -107,20 +112,19 @@
                       <button v-for="option in transferModeOptions" :key="option.value" @click="pickTransferMode(option)" :disabled="option.disabled"
                               class="menu-row">
                         <i class="fas fa-check text-[9px] w-3" :class="option.active ? 'text-cyan-400' : 'text-transparent'"></i>
-                        <span class="w-9 text-[11px] font-black text-white">{{ option.label }}</span>
+                        <span class="w-16 shrink-0 whitespace-nowrap text-[11px] font-black text-white">{{ option.label }}</span>
                         <span class="text-[10px] text-slate-500 whitespace-nowrap">{{ option.hint }}</span>
                       </button>
                       <template v-if="mode === 'md'">
-                        <div v-if="conversionMode !== 'SP'" class="px-4 pt-2.5">
-                          <p class="m-0 mb-1 text-[9px] text-slate-500">LP encoder</p>
-                          <div class="flex gap-1">
-                            <button v-for="option in [{ value: 'atrac-encoder', label: 'atrac-encoder' }, { value: 'atracdenc', label: 'atracdenc' }]" :key="option.value" @click="atracEncoder = option.value"
-                                    class="menu-chip flex-1" :class="{ 'menu-chip-on': atracEncoder === option.value }">{{ option.label }}</button>
-                          </div>
-                        </div>
-                        <button v-if="conversionMode !== 'SP'" @click="gaplessSP = !gaplessSP" :disabled="!gaplessAvailable" :title="gaplessHint" class="menu-row mt-1.5">
+                        <button v-if="['LP2', 'LP4'].includes(conversionMode)" @click="gaplessSP = !gaplessSP" :disabled="!gaplessAvailable" :title="gaplessHint" class="menu-row mt-1.5">
                           <i class="text-[10px] w-3" :class="gaplessSP && gaplessAvailable ? 'fas fa-square-check text-cyan-400' : 'far fa-square text-slate-600'"></i>
                           <span class="text-[11px] font-black text-white">Gapless</span>
+                          <span class="menu-e" title="Experimental">E</span>
+                        </button>
+                        <button v-if="conversionMode === 'SP' && (deviceName === 'Sony MZ-N910' || gaplessSpAlbum)" @click="gaplessSpAlbum = !gaplessSpAlbum" class="menu-row mt-1.5"
+                                title="Record one continuous album and add track marks. Requires a blank standard MD in an MZ-N910.">
+                          <i class="text-[10px] w-3" :class="gaplessSpAlbum ? 'fas fa-square-check text-cyan-400' : 'far fa-square text-slate-600'"></i>
+                          <span class="text-[11px] font-black text-white">Gapless SP album</span>
                           <span class="menu-e" title="Experimental">E</span>
                         </button>
                         <button v-if="conversionMode === 'SP' && fasterSpCandidate" @click="fasterSp = !fasterSp" class="menu-row mt-1.5"
@@ -161,13 +165,13 @@
                       <button v-if="mode === 'md' && serviceDownloadNeeded" @click="factoryDownload = !factoryDownload" class="menu-row"
                               :title="'The ' + deviceName + ' can\'t send tracks back the usual way; this reads them through its service mode. Slower.'">
                         <i class="text-[10px] w-3" :class="factoryDownload ? 'fas fa-square-check text-cyan-400' : 'far fa-square text-slate-600'"></i>
-                        <span class="text-[11px] text-slate-200">Download from this recorder</span>
+                        <span class="text-[11px] text-slate-200">Service mode download</span>
                         <span class="menu-e" title="Experimental">E</span>
                       </button>
                     </div>
                   </div>
                   <button @click="modeMenuOpen = false; showSettingsModal(mode === 'himd' ? 2 : 1)"
-                          class="w-full px-4 py-2 text-left text-[10px] text-slate-500 hover:text-white border-t border-slate-800">More options in Settings…</button>
+                          class="w-full px-4 py-2 text-left text-xs text-cyan-300 hover:text-white border-t border-slate-800">More options in Settings…</button>
                 </div>
               </div>
             </div>
@@ -182,6 +186,8 @@
       </div>
     </main>
 
+    <connection-strip :status="recorderStatus" :busy="isBusy" :corner="stripCorner"></connection-strip>
+
     <!-- Settings: settings apply as you change them and are saved when the window closes -->
     <history-panel ref="history"></history-panel>
     <disc-locked-modal></disc-locked-modal>
@@ -191,50 +197,63 @@
       <div class="flex items-start gap-3">
         <i class="fas fa-arrow-alt-circle-up text-cyan-400 mt-0.5"></i>
         <div class="flex-1 min-w-0">
-          <p class="m-0 text-[12px] font-bold text-white">Version {{ update.version }} is available</p>
+          <p class="m-0 text-[12px] font-bold text-white">Version {{ update.version }} is {{ linuxUpdateFailed ? 'unavailable' : update.state === 'ready' ? 'ready to install' : 'available' }}</p>
           <p v-if="update.notes" class="m-0 mt-1 text-[11px] text-slate-400 leading-snug line-clamp-4 whitespace-pre-line">{{ update.notes }}</p>
-          <p class="m-0 mt-1 text-[11px] text-slate-500">Download it from the release page and install it over this one.</p>
+          <p class="m-0 mt-1 text-[11px] text-slate-500">{{ updateHint }}</p>
         </div>
       </div>
       <div class="flex justify-end gap-2 mt-3">
-        <button @click="updateDismissed = true" class="settings-btn">Later</button>
-        <button @click="openReleases" class="settings-btn settings-btn-primary">Download</button>
+        <button @click="dismissedVersion = update.version" class="settings-btn">{{ update.state === 'ready' && !update.linuxFormat ? 'On quit' : 'Later' }}</button>
+        <button v-if="update.state === 'available'" @click="downloadUpdate" class="settings-btn settings-btn-primary">Update</button>
+        <button v-else-if="update.state === 'ready'" @click="installUpdate" :disabled="restartBlocked" class="settings-btn settings-btn-primary disabled:opacity-40">Restart &amp; Update</button>
+        <button v-else-if="linuxUpdateFailed" @click="checkForUpdates" class="settings-btn settings-btn-primary">Check again</button>
+        <button v-else @click="openReleases" class="settings-btn settings-btn-primary">Download</button>
       </div>
     </div>
 
     <b-modal ref="settings-modal" size="xl" centered hide-header hide-footer body-class="!p-0" content-class="cyber-ui settings-shell" @hide="saveSettings" @hidden="settingsNotice = null">
-      <div class="flex h-[600px] max-h-[85vh] text-slate-200 font-mono">
-        <nav class="w-52 shrink-0 bg-black/50 border-r border-cyan-500/10 py-6 flex flex-col">
+      <div class="flex h-[600px] max-h-[85vh] text-slate-200 settings-layout">
+        <nav class="w-52 shrink-0 overflow-y-auto custom-scrollbar bg-black/50 border-r border-cyan-500/10 py-6 flex flex-col">
           <p class="px-6 mb-5 text-[10px] font-black tracking-[0.35em] text-cyan-500 uppercase">Settings</p>
           <button v-for="(tab, i) in settingsTabs" :key="tab.label" @click="settingsTabIndex = i"
-                  class="flex items-center gap-3 px-6 py-2.5 text-left text-[11px] font-black tracking-wider uppercase border-l-2 transition-colors"
-                  :class="settingsTabIndex === i ? 'border-cyan-400 bg-cyan-400/[0.06] text-white' : 'border-transparent text-slate-500 hover:text-slate-200'">
+                  :aria-pressed="settingsTabIndex === i" class="flex items-center gap-3 px-5 py-3 text-left text-[13px] font-semibold border-l-2 transition-colors"
+                  :class="settingsTabIndex === i ? 'border-cyan-400 bg-cyan-400/[0.06] text-white' : 'border-transparent text-slate-400 hover:text-slate-200'">
             <i class="fas w-4 text-center" :class="[tab.icon, settingsTabIndex === i ? 'text-cyan-400' : '']"></i>{{ tab.label }}
           </button>
           <p class="mt-auto px-6 text-[9px] text-slate-600 tracking-widest">PLATINUM-MD v{{ appVersion }}</p>
         </nav>
 
         <section class="flex-1 flex flex-col min-w-0 bg-[#060a14]">
-          <div class="flex-1 overflow-auto custom-scrollbar px-8 py-7">
+          <div class="settings-heading">
+            <h2>{{ settingsTabs[settingsTabIndex].heading || settingsTabs[settingsTabIndex].label }}</h2>
+            <mode-logo v-if="settingsTabIndex === 1 || settingsTabIndex === 2" :mode="settingsTabIndex === 1 ? 'md' : 'himd'"></mode-logo>
+          </div>
+          <div :key="settingsTabIndex" class="settings-pane flex-1 overflow-auto custom-scrollbar px-7 py-5">
 
             <!-- Device -->
             <template v-if="settingsTabIndex === 0">
               <h3 class="settings-h">Device type</h3>
-              <setting-option v-model="mode" name="mode" value="md" label="MiniDisc (NetMD)" hint="Standard MiniDisc recorders and decks connected over USB."></setting-option>
-              <setting-option v-model="mode" name="mode" value="himd" label="Hi-MD" hint="Hi-MD recorders with a Hi-MD formatted disc."></setting-option>
+              <div class="settings-options">
+                <setting-option v-model="mode" name="mode" value="md" label="MiniDisc (NetMD)" hint="For standard MiniDiscs and MDLP discs."></setting-option>
+                <setting-option v-model="mode" name="mode" value="himd" label="Hi-MD" hint="For Hi-MD formatted discs."></setting-option>
+              </div>
+
+              <p class="settings-note">When a recorder connects, Platinum-MD automatically matches its mode.</p>
 
               <template v-if="mode === 'himd'">
                 <div class="settings-callout">
-                  Hi-MD writing is newer than MiniDisc support. Try a spare disc before trusting it with recordings you care about,
-                  especially with Direct USB.
+                  Try writing to a spare Hi-MD disc first, especially over Direct USB.
                 </div>
 
                 <h3 class="settings-h">Hi-MD access</h3>
-                <setting-option v-model="himdAccessMode" name="himd-access" value="filesystem" label="Mounted drive" hint="Uses the recorder as a USB drive. MP3 uploads only."></setting-option>
-                <setting-option v-model="himdAccessMode" name="himd-access" value="direct" label="Direct USB" tag="Experimental" tag-variant="warn" hint="Talks to the recorder directly. Enables LP2, LP4 and PCM uploads. The disc must not be mounted."></setting-option>
-                <div v-if="himdAccessMode === 'direct' && (osPlatform === 'darwin' || osPlatform === 'win32')" class="settings-callout">
-                  <template v-if="osPlatform === 'darwin'">On macOS, Direct USB needs the app to run with elevated privileges (sudo).</template>
-                  <template v-else>On Windows, Direct USB needs the recorder's USB driver replaced with WinUSB (e.g. with Zadig).</template>
+                <div class="settings-options">
+                  <setting-option v-model="himdAccessMode" name="himd-access" value="filesystem" label="Mounted drive" hint="Opens the disc as a drive. Uploads MP3 only."></setting-option>
+                  <setting-option v-model="himdAccessMode" name="himd-access" value="direct" label="Direct USB" tag="Experimental" tag-variant="warn" hint="Uploads MP3, Hi-SP, Hi-LP, LP2, LP4 and PCM."></setting-option>
+                </div>
+                <div v-if="himdAccessMode === 'direct'" class="settings-callout">
+                  <template v-if="osPlatform === 'darwin'">Close files on the Hi-MD drive first. macOS will ask for administrator permission to unmount it and connect directly.</template>
+                  <template v-else-if="osPlatform === 'win32'">On Windows, Direct USB needs the recorder's USB driver replaced with WinUSB (e.g. with Zadig).</template>
+                  <template v-else>Unmount the disc before connecting directly.</template>
                 </div>
 
                 <template v-if="himdAccessMode === 'filesystem'">
@@ -251,23 +270,45 @@
             <!-- MD transfers -->
             <template v-if="settingsTabIndex === 1">
               <h3 class="settings-h">Recording mode</h3>
-              <setting-option v-model="conversionMode" name="conversion" value="SP" label="SP" hint="Best quality. About 80 minutes on a standard disc."></setting-option>
-              <setting-option v-model="conversionMode" name="conversion" value="LP2" label="LP2" hint="Good quality, twice the playing time. Encoded on your computer."></setting-option>
-              <setting-option v-model="conversionMode" name="conversion" value="LP4" label="LP4" hint="Lower quality, four times the playing time. Encoded on your computer."></setting-option>
-
-              <h3 class="settings-h">LP2 / LP4 encoder</h3>
-              <setting-option v-model="atracEncoder" name="encoder" value="atrac-encoder" label="atrac-encoder" tag="Default" hint="By kai-h. Rebuilt from Sony's own ATRAC3 encoder: its LP2/LP4 output matches Sony's byte for byte. Needed for gapless. Also used for Hi-MD LP2/LP4."></setting-option>
-              <setting-option v-model="atracEncoder" name="encoder" value="atracdenc" label="atracdenc" hint="An independent open-source encoder, written from scratch. Sounds a little different from Sony's encoder; no gapless."></setting-option>
+              <div class="settings-options settings-options-three">
+                <setting-option v-model="conversionMode" name="conversion" value="SP" label="SP" hint="80 min · Standard play"></setting-option>
+                <setting-option v-model="conversionMode" name="conversion" value="SP Mono" label="SP Mono" hint="160 min · Compatible recorders only"></setting-option>
+                <setting-option v-model="conversionMode" name="conversion" value="LP2" label="LP2" hint="160 min · 132 kbps"></setting-option>
+                <setting-option v-model="conversionMode" name="conversion" value="LP2 105" label="LP2 · 105" hint="160 min · 105 kbps"></setting-option>
+                <setting-option v-model="conversionMode" name="conversion" value="LP4" label="LP4" hint="320 min · 66 kbps"></setting-option>
+              </div>
+              <p v-if="conversionMode === 'SP Mono'" class="settings-note">Mixes both channels to mono. Requires a temporary recorder patch. Unsupported devices stop before recording.</p>
+              <p v-if="conversionMode === 'LP2 105'" class="settings-note">Platinum-ATRAC at 105 kbps uses the same disc space as LP2 at 132 kbps. Gapless transfer is unavailable.</p>
+              <p class="settings-note">Times are for an 80-minute disc. Your recorder encodes SP. LP2 and LP4 need an MDLP player.</p>
             </template>
 
             <!-- Hi-MD transfers -->
             <template v-if="settingsTabIndex === 2">
               <h3 class="settings-h">Upload format</h3>
-              <setting-option v-model="himdUploadFormat" name="himd-format" value="MP3" label="MP3" hint="Works with either access mode."></setting-option>
-              <setting-option v-model="himdUploadFormat" name="himd-format" value="PCM" label="PCM" hint="Uncompressed CD quality. Direct USB only." :disabled="himdAccessMode !== 'direct'"></setting-option>
-              <setting-option v-model="himdUploadFormat" name="himd-format" value="LP2" label="LP2 (ATRAC3 132 kbps)" hint="Direct USB only." :disabled="himdAccessMode !== 'direct'"></setting-option>
-              <setting-option v-model="himdUploadFormat" name="himd-format" value="LP4" label="LP4 (ATRAC3 66 kbps)" hint="Direct USB only." :disabled="himdAccessMode !== 'direct'"></setting-option>
-              <p v-if="himdAccessMode !== 'direct'" class="settings-note">PCM, LP2 and LP4 need Direct USB access (Device tab).</p>
+              <div class="settings-options settings-options-three">
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="MP3" label="MP3" hint="Both access modes"></setting-option>
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="Hi-SP" label="Hi-SP" hint="ATRAC3plus · 256 kbps" :disabled="himdAccessMode !== 'direct'"></setting-option>
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="Hi-LP" label="Hi-LP" hint="ATRAC3plus · 64 kbps" :disabled="himdAccessMode !== 'direct'"></setting-option>
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="PCM" label="PCM" hint="Uncompressed CD audio" :disabled="himdAccessMode !== 'direct'"></setting-option>
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="LP2" label="LP2" hint="ATRAC3 · 132 kbps" :disabled="himdAccessMode !== 'direct'"></setting-option>
+                <setting-option v-model="himdUploadFormat" name="himd-format" value="LP4" label="LP4" hint="ATRAC3 · 66 kbps" :disabled="himdAccessMode !== 'direct'"></setting-option>
+              </div>
+              <p class="settings-note">Hi-SP and Hi-LP use Platinum-ATRAC.</p>
+              <p v-if="himdAccessMode !== 'direct'" class="settings-note">For all six formats, select Direct USB in <button class="text-cyan-300 underline bg-transparent p-0" @click="settingsTabIndex = 0">Device settings</button>.</p>
+            </template>
+
+            <template v-if="(settingsTabIndex === 1 && conversionMode !== 'LP2 105') || settingsTabIndex === 2">
+              <h3 class="settings-h">LP2 / LP4 encoder</h3>
+              <div class="encoder-list">
+                <setting-option v-for="option in lpEncoders" :key="option.value" v-model="atracEncoder" name="encoder"
+                                :value="option.value" :label="option.label" :tag="option.tag" :hint="option.hint"></setting-option>
+              </div>
+              <p class="settings-note">Shared by MD and Hi-MD.</p>
+            </template>
+            <template v-if="settingsTabIndex === 1">
+              <setting-option v-if="mode === 'md' && conversionMode === 'SP'" v-model="gaplessSpAlbum" type="checkbox" label="Gapless SP album" tag="Experimental" tag-variant="warn"
+                hint="MZ-N910 only. Select at least two songs on a blank standard MD. Records once, then adds track marks. Use a spare disc and reinsert it if prompted."></setting-option>
+              <setting-option v-if="['LP2', 'LP4'].includes(conversionMode)" v-model="gaplessSP" type="checkbox" label="Gapless LP2 / LP4" :disabled="!gaplessAvailable" :hint="gaplessHint"></setting-option>
             </template>
 
             <!-- Titles & downloads -->
@@ -277,26 +318,26 @@
               <p class="settings-note">Placeholders: <code>%title%</code> <code>%artist%</code> <code>%trackno%</code></p>
               <setting-option v-model="sonicStageNosStrip" type="checkbox" label="Strip SonicStage track numbers" hint="Turns file names like 001-Title into Title."></setting-option>
 
-              <h3 class="settings-h">Audio CDs</h3>
-              <setting-option v-model="cdLookup" type="checkbox" label="Look up CDs on MusicBrainz" hint="Fills in the album, artist, track titles and cover. Sends MusicBrainz the disc's track layout, nothing else."></setting-option>
-
               <h3 class="settings-h">Downloads to computer</h3>
               <div class="flex items-center gap-3 mb-3">
                 <code class="settings-path">{{ downloadDir }}</code>
                 <button @click="chooseDownloadDir" class="settings-btn"><i class="fas fa-folder-open mr-2"></i>Choose</button>
               </div>
-              <setting-option v-model="downloadFormat" name="download-format" value="FLAC" label="FLAC" hint="Lossless, compressed."></setting-option>
-              <setting-option v-model="downloadFormat" name="download-format" value="WAV" label="WAV" hint="Lossless, uncompressed."></setting-option>
-              <setting-option v-model="downloadFormat" name="download-format" value="MP3" label="MP3 (320 kbps)"></setting-option>
-              <setting-option v-model="downloadFormat" name="download-format" value="RAW" label="Original (AEA / AT3)" hint="Keeps the audio exactly as stored on the disc."></setting-option>
+              <div class="settings-options">
+                <setting-option v-model="downloadFormat" name="download-format" value="FLAC" label="FLAC" hint="Lossless compression."></setting-option>
+                <setting-option v-model="downloadFormat" name="download-format" value="WAV" label="WAV" hint="Uncompressed audio."></setting-option>
+                <setting-option v-model="downloadFormat" name="download-format" value="MP3" label="MP3" hint="256 kbps · Smaller files"></setting-option>
+                <setting-option v-model="downloadFormat" name="download-format" value="RAW" label="Original format" hint="Keeps the recording without converting it."></setting-option>
+              </div>
               <setting-option v-model="useSonicStageNos" type="checkbox" label="Number downloaded files" hint="Saves files SonicStage-style, e.g. 001-Title."></setting-option>
               <setting-option v-model="openAfterDownload" type="checkbox" label="Show downloads when they finish" hint="Opens the folder with the downloaded file selected."></setting-option>
-              <p class="settings-note">Downloading works with the MZ-RH1 and Hi-MD recorders. Other Sony and Aiwa portables can be read with "Download from other recorders" (MD tab).</p>
+              <p class="settings-note">Downloading works with the MZ-RH1 and Hi-MD recorders. For other supported Sony and Aiwa models, see “Download from other recorders” in Experiments.</p>
             </template>
 
             <!-- Sources: accounts for places music comes from (src/renderer/sources) -->
             <template v-if="settingsTabIndex === 4">
-              <p class="settings-note mt-0 mb-1">Besides folders on this computer and audio CDs, tracks can come from these. Choose them with the button next to the transfer button.</p>
+              <setting-option v-model="cdLookup" type="checkbox" label="Look up audio CDs on MusicBrainz" hint="Fills in the album, artist, track titles and cover. Sends MusicBrainz the disc's track layout, nothing else."></setting-option>
+
               <h3 class="settings-h">Plex</h3>
               <div class="flex items-center gap-3 px-3 py-2.5 border" :class="plex.signedIn ? 'border-cyan-500/50 bg-cyan-500/[0.07]' : 'border-slate-800 bg-slate-900/40'">
                 <i class="fas fa-server text-cyan-500"></i>
@@ -321,12 +362,16 @@
               <div class="flex items-center gap-3 mb-4">
                 <span class="text-[12px] text-slate-200">Version {{ appVersion }}</span>
                 <span class="text-[11px]" :class="update.state === 'error' ? 'text-red-400' : 'text-slate-500'">{{ updateStatusText }}</span>
+                <button v-if="update.state === 'available'" @click="downloadUpdate" class="settings-btn settings-btn-primary ml-auto">Update</button>
                 <button v-if="update.state === 'manual'" @click="openReleases" class="settings-btn settings-btn-primary ml-auto"><i class="fas fa-external-link-alt mr-2"></i>Download</button>
-                <button v-else @click="checkForUpdates" :disabled="update.state === 'checking'" class="settings-btn ml-auto disabled:opacity-30">
+                <button v-if="update.state === 'ready'" @click="installUpdate" :disabled="restartBlocked" class="settings-btn settings-btn-primary ml-auto disabled:opacity-40">Restart &amp; Update</button>
+                <button v-else @click="checkForUpdates" :disabled="['checking', 'downloading', 'restarting'].includes(update.state)" class="settings-btn ml-auto disabled:opacity-30">
                   <i class="fas fa-sync-alt mr-2" :class="{ 'animate-spin': update.state === 'checking' }"></i>Check now
                 </button>
               </div>
-              <setting-option v-model="autoUpdate" type="checkbox" label="Check for updates automatically" hint="Downloads new versions in the background. Nothing installs until you restart."></setting-option>
+              <p v-if="update.state === 'available' || (update.state === 'ready' && update.linuxFormat)" class="settings-note">{{ updateHint }}</p>
+              <setting-option v-model="autoUpdate" type="checkbox" label="Check for updates automatically"
+                              hint="Check at launch and every six hours. You decide whether to download each update."></setting-option>
 
               <div class="flex items-center justify-between mt-7 mb-2.5">
                 <h3 class="settings-h !m-0">Connected USB devices</h3>
@@ -361,7 +406,6 @@
               <p class="settings-note mt-0 mb-1">Newer or less tested features. They may change or go away.</p>
 
               <h3 class="settings-h">MiniDisc recorders</h3>
-              <setting-option v-model="gaplessSP" type="checkbox" label="Gapless transfers" :disabled="!gaplessAvailable" :hint="gaplessHint"></setting-option>
               <setting-option v-model="fasterSp" type="checkbox" label="Faster SP transfers" :disabled="conversionMode !== 'SP'"
                               :hint="conversionMode === 'SP' ? 'On Type-S recorders (e.g. MZ-N510, N710, N10) a temporary patch to the recorder\'s memory speeds up SP uploads; it\'s removed after each transfer. Other recorders transfer as usual.' : 'Only for SP transfers (Settings > MD).'"></setting-option>
               <div v-if="settingsNotice && settingsNotice.kind === 'download'" class="settings-callout">
@@ -438,7 +482,7 @@
           </div>
 
           <footer class="px-8 py-4 border-t border-cyan-500/10 flex items-center justify-between bg-black/40">
-            <span class="text-[10px] text-slate-600">Changes are saved automatically.</span>
+            <span class="text-[11px] text-slate-400">Changes are saved automatically.</span>
             <button @click="closeSettings" class="settings-btn settings-btn-primary px-8">Done</button>
           </footer>
         </section>
@@ -449,9 +493,13 @@
 
 <script>
   import bus from '@/bus'
+  import { device } from '@/device'
+  import { savedLpEncoder, supportsGaplessLp } from '@/gapless'
   import DirectoryListing from './LandingPage/DirectoryListing'
   import NetMdListing from './LandingPage/NetMdListing'
   import ControlBar from './LandingPage/ControlBar'
+  import ConnectionStrip from './LandingPage/ConnectionStrip'
+  import ModeLogo from './LandingPage/ModeLogo'
   import SettingOption from './LandingPage/SettingOption'
   import HistoryPanel from './LandingPage/HistoryPanel'
   import DiscLockedModal from './LandingPage/DiscLockedModal'
@@ -469,7 +517,7 @@
   const fixPath = require('fix-path')
   export default {
     name: 'landing-page',
-    components: { DirectoryListing, NetMdListing, ControlBar, SettingOption, HistoryPanel, DiscLockedModal },
+    components: { DirectoryListing, NetMdListing, ControlBar, ConnectionStrip, ModeLogo, SettingOption, HistoryPanel, DiscLockedModal },
     data () {
       return {
         isBusy: false,
@@ -484,6 +532,12 @@
         transferError: '',
         conversionMode: 'SP',
         atracEncoder: 'atrac-encoder',
+        lpEncoders: [
+          { value: 'atrac-encoder', label: 'Platinum-ATRAC', tag: 'Default', hint: 'Sony-compatible · Gapless on NetMD' },
+          { value: 'kai-h', label: 'Kai’s ATRAC3', hint: 'By Kai Howells · Gapless on NetMD' },
+          { value: 'atracdenc', label: 'atracdenc', hint: 'Separate tracks · No gapless playback' }
+        ],
+        gaplessSpAlbum: false,
         gaplessSP: false,
         himdUploadFormat: 'MP3',
         himdAccessMode: 'filesystem',
@@ -504,11 +558,15 @@
         ],
         conversionModeOptions: [
           { text: 'SP', value: 'SP' },
+          { text: 'SP Mono', value: 'SP Mono' },
           { text: 'LP2', value: 'LP2' },
+          { text: 'LP2 105', value: 'LP2 105' },
           { text: 'LP4', value: 'LP4' }
         ],
         himdUploadFormatOptions: [
           { text: 'MP3', value: 'MP3' },
+          { text: 'Hi-SP', value: 'Hi-SP' },
+          { text: 'Hi-LP', value: 'Hi-LP' },
           { text: 'PCM', value: 'PCM' },
           { text: 'LP2', value: 'LP2' },
           { text: 'LP4', value: 'LP4' }
@@ -535,8 +593,9 @@
         ],
         packageError: false,
         osPlatform: '',
+        stripCorner: 'square',
         settingsTabIndex: 0,
-        // Settings > Sources: the Plex account (the token stays in the main process)
+        // Settings > Music sources: the Plex account (the token stays in the main process)
         plex: { signedIn: false, user: null, waiting: false, error: '' },
         // Why the settings were opened from elsewhere, shown on that tab
         settingsNotice: null,
@@ -544,7 +603,7 @@
         deviceName: '',
         appVersion: require('../../../package.json').version,
         update: { state: 'idle' },
-        updateDismissed: false,
+        dismissedVersion: null,
         autoUpdate: true,
         cdLookup: true,
         // Settings > Experiments > WLED (src/renderer/wled.js)
@@ -557,12 +616,12 @@
         fasterSp: false,
         modeMenuOpen: false,
         settingsTabs: [
-          { label: 'Device', icon: 'fa-plug' },
-          { label: 'MD', icon: 'fa-compact-disc' },
-          { label: 'Hi-MD', icon: 'fa-hdd' },
-          { label: 'Titles & Files', icon: 'fa-font' },
-          { label: 'Sources', icon: 'fa-plug-circle-plus' },
-          { label: 'Help', icon: 'fa-life-ring' },
+          { label: 'Device', heading: 'Device connection', icon: 'fa-plug' },
+          { label: 'MD', heading: 'MD transfers', icon: 'fa-compact-disc' },
+          { label: 'Hi-MD', heading: 'Hi-MD transfers', icon: 'fa-hdd' },
+          { label: 'Titles & files', icon: 'fa-font' },
+          { label: 'Music sources', icon: 'fa-plug-circle-plus' },
+          { label: 'Help & updates', icon: 'fa-life-ring' },
           { label: 'Credits', icon: 'fa-heart' },
           { label: 'Experiments', icon: 'fa-flask' }
         ],
@@ -583,7 +642,7 @@
           {
             heading: 'ATRAC encoding',
             items: [
-              { name: 'atrac-encoder', by: 'Kai Howells (kai-h)', what: 'The LP2/LP4 encoder used by default.', license: 'MIT', url: 'https://github.com/kai-h/atrac-encoder' },
+              { name: 'atrac-encoder', by: 'Kai Howells (kai-h)', what: 'Optional LP2 and LP4 encoder with gapless support.', license: 'MIT', url: 'https://github.com/kai-h/atrac-encoder' },
               { name: 'atracdenc', by: 'Daniil Cherednik', what: 'The alternative LP2/LP4 encoder.', license: 'LGPL-2.1', url: 'https://github.com/dcherednik/atracdenc' }
             ]
           },
@@ -601,6 +660,9 @@
       }
     },
     computed: {
+      recorderStatus () {
+        return device.state.status
+      },
       // Hi-MD engines cannot drive playback; NetMD needs a connected deck
       canPlay () {
         return this.mode === 'md' && this.deviceName !== ''
@@ -614,16 +676,14 @@
       },
       // The header's transfer-mode menu: MD modes, or Hi-MD formats (all but
       // MP3 need Direct USB access)
-      // Gapless is LP2/LP4 with the bundled encoder. In SP the recorder encodes
-      // each track itself and starts every one with ~20 ms of silence, which
-      // the app can't avoid (measured on an MZ-N910).
+      // LP streaming and the experimental recorder-side SP split are independent.
       gaplessAvailable () {
-        return this.conversionMode !== 'SP' && this.atracEncoder === 'atrac-encoder'
+        return ['LP2', 'LP4'].includes(this.conversionMode) && supportsGaplessLp(this.atracEncoder)
       },
       gaplessHint () {
-        if (this.conversionMode === 'SP') return 'LP2 and LP4 only. In SP the recorder encodes each track itself and starts every one with a short silence (about 20 ms), so SP tracks can\'t play without a gap.'
-        if (this.gaplessAvailable) return 'Encodes the selected tracks as one continuous LP stream, so they play without gaps. Transfer an album in order, in one batch.'
-        return 'Gapless LP needs the bundled ATRAC encoder (Settings > MD).'
+        if (this.conversionMode === 'SP') return 'Select LP2 or LP4 to enable this option.'
+        if (this.gaplessAvailable) return 'Send the album in order in one batch to avoid gaps between tracks.'
+        return 'Choose Platinum-ATRAC or Kai’s ATRAC3 above to enable gapless transfers.'
       },
       // The title being sent, without the "Transferring: " label
       transferTitle () {
@@ -651,6 +711,8 @@
           const direct = this.himdAccessMode === 'direct'
           return [
             { value: 'MP3', label: 'MP3', hint: 'MP3-capable units' },
+            { value: 'Hi-SP', label: 'Hi-SP', hint: direct ? 'ATRAC3plus, 256 kbps' : 'Needs Direct USB', disabled: !direct },
+            { value: 'Hi-LP', label: 'Hi-LP', hint: direct ? 'ATRAC3plus, 64 kbps' : 'Needs Direct USB', disabled: !direct },
             { value: 'LP2', label: 'LP2', hint: direct ? 'ATRAC3, 132 kbps' : 'Needs Direct USB', disabled: !direct },
             { value: 'LP4', label: 'LP4', hint: direct ? 'ATRAC3, 66 kbps' : 'Needs Direct USB', disabled: !direct },
             { value: 'PCM', label: 'PCM', hint: direct ? 'Uncompressed' : 'Needs Direct USB', disabled: !direct }
@@ -658,7 +720,9 @@
         }
         return [
           { value: 'SP', label: 'SP', hint: 'Best quality' },
-          { value: 'LP2', label: 'LP2', hint: '2× playing time' },
+          { value: 'SP Mono', label: 'SP Mono', hint: 'Compatible units' },
+          { value: 'LP2', label: 'LP2', hint: '132 kbps' },
+          { value: 'LP2 105', label: 'LP2 · 105', hint: '105 kbps' },
           { value: 'LP4', label: 'LP4', hint: '4× playing time' }
         ].map(option => ({ ...option, active: option.value === this.conversionMode }))
       },
@@ -666,15 +730,35 @@
         return this.usbCompatibleOnly ? this.devices.filter(device => device.mdType) : this.devices
       },
       showUpdateNotice () {
-        return !this.updateDismissed && this.update.state === 'manual'
+        return this.dismissedVersion !== this.update.version && (['available', 'manual', 'ready'].includes(this.update.state) || this.linuxUpdateFailed)
+      },
+      linuxUpdateFailed () {
+        return this.update.linuxFormat && this.update.version && this.update.state === 'error'
+      },
+      updateHint () {
+        if (this.update.message) return this.update.message
+        if (this.update.linuxFormat && ['available', 'ready'].includes(this.update.state)) {
+          const prompt = this.update.state === 'available' ? 'Download and verify this update?' : 'Verified. Choose Restart & Update to install.'
+          return this.update.linuxFormat === 'deb' ? prompt + ' Installation requires administrator approval.' : prompt
+        }
+        if (this.update.state === 'available') return 'Download this update? It will install when you quit or choose Restart & Update.'
+        if (this.update.state === 'ready') return 'Restart now or install when you quit Platinum-MD.'
+        return 'Download the installer from the release page.'
+      },
+      restartBlocked () {
+        return this.isBusy || this.isTransferring || ['working', 'transferring', 'connecting'].includes(this.recorderStatus)
       },
       updateStatusText () {
         const { state, version, message } = this.update
         switch (state) {
           case 'checking': return 'Checking…'
           case 'none': return 'Up to date'
-          case 'manual': return `Version ${version} is available`
-          case 'error': return 'Could not check: ' + (message || 'unknown error')
+          case 'available':
+          case 'manual': return message || `Version ${version} is available`
+          case 'downloading': return `Downloading version ${version}…`
+          case 'ready': return this.restartBlocked ? 'Ready after recorder activity finishes' : `Version ${version} is ready to install`
+          case 'restarting': return 'Restarting…'
+          case 'error': return this.update.linuxFormat && version ? message : 'Could not check: ' + (message || 'unknown error')
           case 'unavailable': return message || ''
           default: return ''
         }
@@ -689,6 +773,24 @@
       this.osPlatform = os.platform()
     },
     mounted () {
+      // macOS keeps rounded corners when zoomed. Windows 11 squares them
+      // on maximise. Use the square path on Linux and older Windows.
+      const mac = this.osPlatform === 'darwin'
+      const win11 = this.osPlatform === 'win32' && Number(os.release().split('.')[2]) >= 22000
+      if (mac || win11) {
+        const win = remote.getCurrentWindow()
+        const syncCorner = () => {
+          const square = win.isFullScreen() || (win11 && win.isMaximized())
+          this.stripCorner = square ? 'square' : mac ? 'round' : 'small'
+        }
+        const events = ['enter-full-screen', 'leave-full-screen']
+        if (win11) events.push('maximize', 'unmaximize')
+        syncCorner()
+        events.forEach(event => win.on(event, syncCorner))
+        this.$once('hook:beforeDestroy', () => {
+          events.forEach(event => win.removeListener(event, syncCorner))
+        })
+      }
       // WLED lights follow transfers when switched on (Settings > Experiments)
       this.wledService = createWled(store, bus)
       // Close the transfer-mode menu on any click outside it
@@ -698,9 +800,6 @@
       document.addEventListener('mousedown', this.onDocumentMousedown)
       ipcRenderer.invoke('update-get-status').then(status => { this.update = status }).catch(() => {})
       ipcRenderer.on('update-status', (_event, status) => {
-        // A newly finished download should show its notice even if an
-        // earlier one was dismissed
-        if (status.state === 'manual' && status.version !== this.update.version) this.updateDismissed = false
         this.update = status
       })
       bus.$on('transfer-start', ({ total }) => { this.batch = total > 1 ? { index: 0, total } : null })
@@ -755,6 +854,9 @@
       this.runTroubleshooter()
       bus.$on('show-troubleshooter', (data) => {
         this.showSettingsModal(5)
+      })
+      bus.$on('use-mounted-drive', () => {
+        if (this.mode === 'himd') this.himdAccessMode = 'filesystem'
       })
       // The recorder is in the other mode (device/index.js): follow it
       bus.$on('device-mode', ({ mode }) => {
@@ -818,6 +920,7 @@
         store.set('mdEngine', this.mdEngine)
         store.set('conversionMode', this.conversionMode)
         store.set('atracEncoder', this.atracEncoder)
+        store.set('gaplessSpAlbum', this.gaplessSpAlbum)
         store.set('gaplessSP', this.gaplessSP)
         store.set('autoUpdate', this.autoUpdate)
         store.set('cdLookup', this.cdLookup)
@@ -865,7 +968,8 @@
         bus.$emit('plex-account')
       },
       readConfig: function () {
-        this.atracEncoder = store.get('atracEncoder', 'atrac-encoder')
+        this.atracEncoder = savedLpEncoder(store.get('atracEncoder', 'atrac-encoder'))
+        this.gaplessSpAlbum = store.get('gaplessSpAlbum', false) === true
         this.gaplessSP = store.get('gaplessSP', false)
         this.autoUpdate = store.get('autoUpdate', true)
         this.cdLookup = store.get('cdLookup', true)
@@ -938,6 +1042,17 @@
       },
       checkForUpdates: function () {
         ipcRenderer.invoke('update-check').catch(() => {})
+      },
+      downloadUpdate: function () {
+        this.dismissedVersion = null
+        ipcRenderer.invoke('update-download', this.update.version).catch(error => {
+          this.update = { state: 'error', message: error.message }
+        })
+      },
+      installUpdate: function () {
+        if (this.restartBlocked) return
+        this.saveSettings()
+        ipcRenderer.invoke('update-install').catch(error => { this.update.message = error.message })
       },
       openReleases: function () {
         ipcRenderer.invoke('update-open-releases')
@@ -1080,6 +1195,9 @@
       conversionMode: function () {
         this.saveSettings()
         bus.$emit('config-update')
+      },
+      gaplessSpAlbum: function () {
+        this.saveSettings()
       },
       gaplessSP: function () {
         this.saveSettings()

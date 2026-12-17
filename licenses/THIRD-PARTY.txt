@@ -1,0 +1,18 @@
+Platinum-MD bundled audio components
+
+Kai Howells, atrac-encoder v0.1.0 (MIT)
+https://github.com/kai-h/atrac-encoder
+See resources/atrac-encoder/LICENSE and README.md for the upstream files
+and signal processing used by the bundled LP encoders.
+
+Daniil Cherednik, atracdenc and libsndfile
+https://github.com/dcherednik/atracdenc
+https://github.com/libsndfile/libsndfile
+See resources/atracdenc-wasm/BUILD_INFO.txt, LICENSE.atracdenc and
+LICENSE.libsndfile for the source versions and licence terms.
+
+FFmpeg and LAME
+https://ffmpeg.org/
+https://lame.sourceforge.io/
+The ffmpeg directory next to app.asar contains the build information
+and the licence texts for both libraries.

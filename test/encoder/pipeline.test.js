@@ -40,8 +40,11 @@ const fakeDevice = {
 const baseMocks = {
   '@/device': { device: fakeDevice, start () {}, discLocked: () => false },
   '@/bus': bus,
+  '@/device/batch': require('../../src/renderer/device/batch'),
+  '@/downloads': require('../../src/renderer/downloads'),
   '@/atracdenc': {},
   '@/netmd/engines': {},
+  '@/spAlbum': require('../../src/renderer/spAlbum'),
   '@/gapless': require('../../src/renderer/gapless'),
   '@/history': { history: () => ({ record () {} }) },
   './TrackListModal': {},
@@ -64,6 +67,73 @@ test('failed conversion reaches the transfer error handler', { timeout: 3000 }, 
   const state = { ...component.data(), dir: '/music/', conversionMode: 'LP2', fetchSource: component.methods.fetchSource }
   assert.equal(state.atracEncoder, 'atrac-encoder')
   await assert.rejects(component.methods.convert.call(state, 'song.wav', { title: 'Song', artist: 'Artist' }), /decoder failed/)
+})
+
+test('MD and Hi-MD transfers use the same LP encoder preference and a dedicated Hi-SP/Hi-LP encoder', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-lp-pref-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const calls = []
+  const component = loadSource('src/renderer/components/LandingPage/DirectoryListing.vue', {
+    ...baseMocks,
+    '@/common': { convertAudio: async (_source, dest) => fs.writeFileSync(dest, 'PCM') },
+    '@/atracdenc': {
+      encodeAtrac3: async (_wav, format, encoder) => {
+        calls.push([format, encoder])
+        return Buffer.alloc(format === 'LP2' ? 384 : 192)
+      },
+      encodeHiMdAtrac3plus: async (_wav, format) => {
+        calls.push([format])
+        return Buffer.from('RIFF')
+      }
+    }
+  })
+  const state = { ...component.data(), tempDirectory: temp, fetchSource: async () => 'track.wav' }
+  async function convert (format) {
+    if (state.mode === 'md') state.conversionMode = format
+    else state.himdUploadFormat = format
+    await component.methods.convert.call(state, 'track.wav', { title: 'Song', artist: 'Artist' })
+  }
+  for (const encoder of ['atrac-encoder', 'kai-h', 'atracdenc']) {
+    if (encoder !== 'atrac-encoder') state.atracEncoder = encoder
+    for (const mode of ['md', 'himd']) {
+      state.mode = mode
+      for (const format of ['LP2', 'LP4']) {
+        await convert(format)
+        assert.deepEqual(calls.shift(), [format, encoder])
+      }
+    }
+  }
+  for (const format of ['Hi-SP', 'Hi-LP']) {
+    await convert(format)
+    assert.deepEqual(calls.shift(), [format])
+  }
+})
+
+test('NetMD 105 uses Platinum-ATRAC regardless of preference and matches Sony splitDC payload', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-105-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const { encodeAtrac3 } = require('../../src/main/atrac-encoder')
+  const resources = path.resolve(__dirname, '../../resources')
+  const component = loadSource('src/renderer/components/LandingPage/DirectoryListing.vue', {
+    ...baseMocks,
+    '@/common': {
+      convertAudio: async (_, dest) => write(dest, {
+        sampleRate: 44100,
+        data: [8192, -8192].map(x => new Float64Array(32769).fill(x / 32767))
+      })
+    },
+    '@/atracdenc': {
+      encodeAtrac3: (wav, mode, encoder) => {
+        assert.equal(encoder, 'atrac-encoder')
+        return encodeAtrac3(resources, wav, mode, encoder)
+      }
+    }
+  })
+  const state = { ...component.data(), mode: 'md', conversionMode: 'LP2 105', atracEncoder: 'kai-h', tempDirectory: temp, fetchSource: async () => 'track.wav' }
+  const file = await component.methods.convert.call(state, 'track.wav', { title: 'Song', artist: 'Artist' })
+  const data = fs.readFileSync(file)
+  assert.equal(data.length, 34 * 304)
+  assert.equal(require('node:crypto').createHash('sha256').update(data).digest('hex'), 'c729df063d02b9b8993daa22c51d0ccfdce9c3741435b2cd56f189b0f8d924e3')
 })
 
 test('failed uploads are attempted only once', async () => {
@@ -92,62 +162,46 @@ test('mono audio is converted to stereo 44.1kHz PCM before encoding', async () =
   }
 })
 
-test('ATRAC WAV downloads finish conversion before replacing the original', async () => {
-  const events = []
-  const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', {
-    ...baseMocks,
-    'fs-extra': { move: async (...args) => events.push(['move', ...args]) },
-    electron: { shell: { showItemInFolder: file => events.push(['reveal', file]) } },
-    '@/common': {
-      ensureDirSync () {},
-      convertAudio: async (source, dest, _format, tags) => {
-        assert.notEqual(source, dest)
-        assert.deepEqual(tags, { title: 'Song', artist: 'Band', album: 'Disc', track: 1, tracks: 1 })
-        await new Promise(resolve => setTimeout(resolve, 5))
-        events.push(['converted', source, dest])
+for (const failure of [false, true]) {
+  test('WAV downloads keep existing recordings on conversion ' + (failure ? 'failure' : 'success'), async t => {
+    const events = []
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-download-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    fs.writeFileSync(path.join(dir, 'Song.wav'), 'previous')
+    const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', {
+      ...baseMocks,
+      '@/bus': { $emit: (_name, data) => events.push(data) },
+      electron: { shell: { showItemInFolder: file => events.push({ reveal: file }) } },
+      '@/common': {
+        ensureDirSync () {},
+        convertAudio: async (source, dest, _format, tags) => {
+          assert.notEqual(source, dest)
+          assert.deepEqual(tags, { title: 'Song', artist: 'Band', album: 'Disc', track: 1, tracks: 1 })
+          await fs.promises.writeFile(dest, 'converted')
+          if (failure) throw new Error('conversion failed')
+        }
       }
-    }
+    })
+    await component.methods.downloadTracks.call({
+      selected: [{ no: 0, name: 'Song', format: 'LP2' }],
+      downloadDir: dir,
+      info: { title: '' },
+      downloadFormat: 'WAV',
+      fetchTrack: async (stage, no, format) => {
+        assert.equal(format, 'LP2')
+        const file = path.join(stage, 'recording.wav')
+        fs.writeFileSync(file, 'original')
+        return file
+      },
+      downloadTags: () => ({ title: 'Song', artist: 'Band', album: 'Disc', track: 1, tracks: 1 })
+    })
+    const output = path.join(dir, 'Song (2).wav')
+    assert.equal(fs.readFileSync(output, 'utf8'), failure ? 'original' : 'converted')
+    assert.equal(fs.readFileSync(path.join(dir, 'Song.wav'), 'utf8'), 'previous')
+    assert.ok(events.some(event => failure ? /conversion failed/.test(event.error) : event.reveal === output))
+    assert.equal(events.at(-1).isBusy, false)
   })
-  await component.methods.downloadTracks.call({
-    selected: [{ no: 0, name: 'Song', format: 'LP2' }],
-    downloadDir: '/downloads',
-    info: { title: 'Disc' },
-    downloadFormat: 'WAV',
-    fetchTrack: async (_dir, _no, _name, format) => {
-      assert.equal(format, 'LP2')
-      return '/downloads/Disc/Song.wav'
-    },
-    downloadTags: () => ({ title: 'Song', artist: 'Band', album: 'Disc', track: 1, tracks: 1 })
-  })
-  assert.deepEqual(events.map(event => event[0]), ['converted', 'move', 'reveal'])
-  assert.equal(events[2][1], '/downloads/Disc/Song.wav') // the converted file, selected in its folder
-  assert.equal(events[1][1], events[0][2])
-  assert.equal(events[1][2], '/downloads/Disc/Song.wav')
-})
-
-test('download failures release the busy state and preserve the source', async () => {
-  const events = []
-  const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', {
-    ...baseMocks,
-    '@/bus': { $emit: (_name, data) => events.push(data) },
-    '@/common': {
-      ensureDirSync () {},
-      convertAudio: async () => { throw new Error('conversion failed') }
-    },
-    del: { sync: () => assert.fail('must preserve failed conversion input') },
-    'fs-extra': { move: () => assert.fail('must not replace failed conversion input') }
-  })
-  await component.methods.downloadTracks.call({
-    selected: [{ no: 0, name: 'Song', format: 'LP2' }],
-    downloadDir: '/downloads',
-    info: { title: 'Disc' },
-    downloadFormat: 'WAV',
-    fetchTrack: async () => '/downloads/Disc/Song.wav',
-    downloadTags: () => ({})
-  })
-  assert.ok(events.some(event => event.error === 'conversion failed'))
-  assert.equal(events.at(-1).isBusy, false)
-})
+}
 
 test('deleting a single disc track asks first, and cancelling deletes nothing', async () => {
   const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', { ...baseMocks, '@/common': {} })
@@ -213,4 +267,163 @@ test('deleting a group deletes its tracks highest-first and shifts the later gro
     ['delete', 4, 4], ['delete', 3, 3], ['delete', 2, 2],
     ['groups', [{ title: 'Side A', tracks: [0, 1] }, { title: 'Side B', tracks: [2] }]]
   ])
+})
+
+test('SP album uses one normal-speed send and applies marks only after success', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-sp-album-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const { writePcmWav, readPcmWav } = require('../../src/renderer/gapless')
+  const component = loadSource('src/renderer/components/LandingPage/DirectoryListing.vue', {
+    ...baseMocks,
+    '@/common': { convertAudio: async (n, dest) => fs.writeFileSync(dest, writePcmWav(Buffer.alloc(n * 4))) }
+  })
+  const disc = fakeDevice.state.disc
+  const engine = fakeDevice.engine
+  t.after(() => { fakeDevice.engine = engine; fakeDevice.state.disc = disc; delete fakeDevice.checkDisc })
+  const tracks = [{ title: 'A', n: 90500 }, { title: 'B', n: 93000 }]
+  for (const outcome of ['lost', 'ready', 'reload', 'wrong']) {
+    const interrupted = outcome === 'lost'
+    fakeDevice.state.disc = disc
+    const state = {
+      batch: {},
+      expectedDisc: disc,
+      tempDirectory: fs.mkdtempSync(path.join(temp, 'job')),
+      fetchSource: async track => track.n,
+      formatTitle: track => track.title
+    }
+    const calls = []
+    fakeDevice.engine = {
+      checkSpAlbum () { calls.push('check') },
+      sendTrack (file, token, progress, mode, options) {
+        assert.equal(mode, 'SP')
+        assert.equal(options.spAlbum, true)
+        assert.equal(options.fasterSp, undefined)
+        assert.equal(readPcmWav(fs.readFileSync(file)).length, 183500 * 4)
+        calls.push(token)
+        if (interrupted) throw new Error('USB lost')
+      },
+      markSpAlbum (token, samples, titles) {
+        assert.equal(token, calls[1])
+        assert.deepEqual(samples, [90500, 93000])
+        assert.deepEqual([...titles], ['A', 'B'])
+        calls.push('marked')
+        const fresh = { tracks: [{ name: token, format: 'SP' }, { name: '', format: 'SP' }] }
+        fakeDevice.state.disc = outcome === 'ready' ? fresh : { tracks: [{ name: token, format: 'SP' }] }
+        fakeDevice.checkDisc = async () => { fakeDevice.state.disc = outcome === 'wrong' ? null : fresh }
+        return 'verified map'
+      },
+      titleSpAlbum (token, map) {
+        assert.equal(token, calls[1])
+        assert.equal(map, 'verified map')
+        calls.push('titled')
+      }
+    }
+    const job = component.methods.sendSpAlbum.call(state, tracks)
+    if (interrupted) await assert.rejects(job, /USB lost/)
+    else if (outcome === 'wrong') await assert.rejects(job, /No titles/)
+    else await job
+    assert.equal(calls[0], 'check')
+    assert.match(calls[1], /^PMD-/)
+    assert.equal(calls.length, interrupted ? 2 : outcome === 'wrong' ? 3 : 4)
+  }
+})
+
+// Exercise the Electron utility through its message port with real MDTrack framing.
+function simulatedRecorder (compatible, fail = false) {
+  const netmd = require('netmd-js')
+  const log = []
+  const manager = {
+    device: {},
+    require: async () => log.push('enable'),
+    unload: async () => log.push('disable')
+  }
+  let receive
+  const mocks = {
+    usb: { WebUSB: class {} },
+    worker_threads: { Worker: class { async terminate () {} } },
+    'netmd-js/dist/node-encrypt-worker': { makeGetAsyncPacketIteratorOnWorkerThread: () => () => {} },
+    'netmd-exploits': {
+      MonoSPUpload: 'mono',
+      isCompatible: api => api === 'mono' && compatible,
+      ExploitStateManager: { create: async () => manager }
+    },
+    'netmd-js': {
+      ...netmd,
+      openNewDevice: async () => ({
+        factory: async () => ({}),
+        netMd: { getDeviceName: () => 'Sony MZ-N910', device: { close () {}, releaseInterface () {} } },
+        release () {},
+        terminate () {}
+      }),
+      prepareDownload: async () => log.push('prepare'),
+      MDSession: class {
+        async init () {}
+        async downloadTrack (track, progress, format) {
+          log.push({ wire: track.getDataFormat(), format, frames: track.getFrameCount(), data: Buffer.from(track.data) })
+          if (fail) throw new Error('interrupted')
+        }
+
+        async close () { log.push('close') }
+      }
+    }
+  }
+  const parentPort = {
+    on: (_, fn) => { receive = fn },
+    postMessage: msg => log.push(msg.payload.message || msg.type)
+  }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../resources/netmd-upload-utility.js'), 'utf8'), {
+    require: Object.assign(name => mocks[name] || require(name), { resolve: require.resolve }),
+    process: { parentPort },
+    Buffer,
+    console
+  })
+  return async (file, conversionMode) => {
+    await receive({ data: { type: 'upload-track', payload: { file, conversionMode, fasterSp: true } } })
+    return log
+  }
+}
+
+test('mono sends mixed big-endian PCM, checks support and cleans up after errors', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-mono-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'input.wav')
+  write(file, { sampleRate: 44100, data: [[1, 0, -1], [-1, 0.5, -1]] })
+  const { Wireformat, DiscFormat } = require('netmd-js')
+  const sent = { wire: Wireformat.pcm, format: DiscFormat.spMono, frames: 1, data: Buffer.from('000000002000200080018001', 'hex') }
+  for (const fail of [true, false]) {
+    const log = await simulatedRecorder(true, fail)(file, 'SP Mono')
+    assert.deepEqual(log, ['enable', 'prepare', sent, 'close', 'disable', fail ? 'interrupted' : 'upload-done'])
+  }
+  const rejected = await simulatedRecorder(false)(file, 'SP Mono')
+  assert.equal(rejected.length, 1)
+  assert.match(rejected[0], /SP Mono is unavailable/)
+  assert.match((await simulatedRecorder(true)(file, 'LP2 105'))[0], /frame length/)
+  fs.writeFileSync(file, Buffer.alloc(304))
+  assert.deepEqual(await simulatedRecorder(false)(file, 'LP2 105'), [
+    'prepare', { wire: Wireformat.l105kbps, format: undefined, frames: 2, data: Buffer.alloc(304) }, 'close', 'upload-done'
+  ])
+  assert.match((await simulatedRecorder(true)(file, 'SP Mono'))[0], /stereo PCM/)
+  for (const mode of ['SP Mono', 'LP2 105']) {
+    assert.equal(baseMocks['@/discspace'].planFit([], 4800, mode).available, 9600)
+  }
+})
+
+test('Hi-LP encoding errors identify the unsent track before USB upload', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-hi-error-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const component = loadSource('src/renderer/components/LandingPage/DirectoryListing.vue', {
+    ...baseMocks,
+    '@/common': { convertAudio: async (_, dest) => fs.writeFileSync(dest, 'PCM') },
+    '@/atracdenc': {
+      encodeHiMdAtrac3plus: async () => {
+        throw new Error("Error invoking remote method 'himd-atrac3plus-encode': Error: Unsupported PCM signal")
+      }
+    }
+  })
+  const state = { ...component.data(), tempDirectory: temp, mode: 'himd', himdUploadFormat: 'Hi-LP', fetchSource: async () => 'song.flac' }
+  await assert.rejects(component.methods.convert.call(state, 'song.flac', { title: 'Song', artist: 'Artist' }), {
+    himdEncoding: true,
+    message: 'Could not encode “Song” as Hi-LP. This track was not sent. Unsupported PCM signal.'
+  })
+  assert.ok(!fs.readdirSync(temp).some(file => file.endsWith('.at3')))
 })

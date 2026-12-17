@@ -4,6 +4,7 @@ const {
   DevicesIds,
   DiscFlag,
   DiscFormat,
+  Channels,
   Encoding,
   TrackFlag,
   formatTimeFromFrames,
@@ -20,6 +21,8 @@ const {
 // and importing its file directly gets webpack's own copy (only the package
 // name is external), so match it by name.
 const isRefusal = error => !!error && error.constructor && error.constructor.name === 'NetMDRejected'
+const { recoveryInterface } = require('../../downloads')
+const { discNameFrom } = require('../../groups')
 const { halfWidthTitle, fullWidthTitle } = require('../../titles')
 const { WebUSB } = require('usb')
 
@@ -238,10 +241,10 @@ async function connectAndRun (fn) {
   }
 }
 
-function encodingToText (encoding) {
+function encodingToText (encoding, channel) {
   switch (encoding) {
     case Encoding.sp:
-      return 'SP'
+      return channel === Channels.mono ? 'SP Mono' : 'SP'
     case Encoding.lp2:
       return 'LP2'
     case Encoding.lp4:
@@ -251,10 +254,10 @@ function encodingToText (encoding) {
   }
 }
 
-function encodingToBitrate (encoding) {
+function encodingToBitrate (encoding, channel) {
   switch (encoding) {
     case Encoding.sp:
-      return '292kbps'
+      return channel === Channels.mono ? '146kbps' : '292kbps'
     case Encoding.lp2:
       return '132kbps'
     case Encoding.lp4:
@@ -265,7 +268,8 @@ function encodingToBitrate (encoding) {
 }
 
 function mapDisc (disc, deviceName) {
-  const tracks = getTracks(disc)
+  // getTracks concatenates groups, which can put ungrouped tracks last.
+  const tracks = getTracks(disc).sort((a, b) => a.index - b.index)
   return {
     info: {
       title: disc.title || disc.fullWidthTitle || '',
@@ -277,13 +281,13 @@ function mapDisc (disc, deviceName) {
       writeProtected: !!disc.writeProtected
     },
     tracks: tracks.map((track) => {
-      const format = encodingToText(track.encoding)
+      const format = encodingToText(track.encoding, track.channel)
       return {
         no: track.index,
         name: trackName(track),
         time: formatTimeFromFrames(track.duration),
         format,
-        bitrate: encodingToBitrate(track.encoding),
+        bitrate: encodingToBitrate(track.encoding, track.channel),
         protect: track.protected === TrackFlag.protected ? 'TrPROT' : 'UnProt'
       }
     })
@@ -301,14 +305,6 @@ function trackName (track) {
 // These helpers avoid netmd-js's group parser (listContent), which throws on a
 // range that runs past the last track, e.g. after that group's tracks were
 // deleted, so a bad range can't stop us fixing it.
-
-// The disc's own name from a raw title, without its group ranges
-function discNameFrom (raw, separator, prefix) {
-  if (!raw) return ''
-  const end = raw.indexOf(separator)
-  const first = end >= 0 ? raw.substring(0, end) : raw
-  return first.startsWith(prefix) ? first.substring(prefix.length) : first
-}
 
 // Write the disc's named groups ([{ title, tracks: [0-based] }]), keeping the
 // disc's name and track titles. netmd-js compiles the raw titles.
@@ -328,8 +324,8 @@ async function writeGroups (iface, groups) {
     .filter(group => group.tracks.length)
   const grouped = new Set(named.flatMap(group => group.tracks))
   await rewriteDiscGroups(iface, {
-    title: discNameFrom(await iface._getDiscTitle().catch(() => ''), '//', '0;'),
-    fullWidthTitle: discNameFrom(await iface._getDiscTitle(true).catch(() => ''), '\uff0f\uff0f', '\uff10\uff1b'),
+    title: discNameFrom(await iface._getDiscTitle().catch(() => '')),
+    fullWidthTitle: discNameFrom(await iface._getDiscTitle(true).catch(() => ''), true),
     groups: [
       { index: 0, title: null, fullWidthTitle: null, tracks: tracks.filter(track => !grouped.has(track.index)) },
       ...named.map((group, i) => ({
@@ -372,8 +368,9 @@ const STANDARD_DOWNLOAD = /MZ-RH1|MZ-M200/i
 let assemblerReady = false
 function loadAssembler (exploits) {
   if (assemblerReady) return
-  const path = require('path')
-  const wasm = fs.readFileSync(path.join(path.dirname(require.resolve('netmd-exploits/package.json')), 'assembler.wasm'))
+  // Webpack's require.resolve returns a numeric module ID in production.
+  // Electron's native resolver returns the actual file inside app.asar.
+  const wasm = fs.readFileSync(window.require.resolve('netmd-exploits/assembler.wasm'))
   exploits.Assembler.setWASMArrayBuffer(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength))
   assemblerReady = true
 }
@@ -397,16 +394,40 @@ async function downloadViaFactoryMode (iface, track, downloadFile, onProgress) {
     throw new Error('Downloading isn\'t supported on this recorder (' + (iface.netMd.getDeviceName() || 'unknown model') + ').')
   }
   const downloader = await manager.require(Downloader)
+  const original = downloader.iface
   try {
+    downloader.iface = recoveryInterface(original)
     const { data, extension } = await downloader.downloadTrack(track, ({ read, total }) => {
       if (onProgress && total > 0) onProgress(Math.min(100, Math.floor((read / total) * 100)) + '%')
     })
     const outputPath = downloadFile.replace(/\.[^./\\]+$/, '') + '.' + (extension || 'aea')
     fs.writeFileSync(outputPath, Buffer.from(data))
     return outputPath
+  } catch (error) {
+    if (/Cannot jump to time|Cannot align|Invalid service-mode seek/.test(error.message)) {
+      throw new Error('Could not locate the track. After the recorder stops, eject and reinsert the disc before downloading again.')
+    }
+    throw error
   } finally {
+    downloader.iface = original
     await manager.unload(downloader)
   }
+}
+
+// Limit the initial trial to the recorder used for the SP album tests.
+async function albumSession (iface, count) {
+  if (iface.netMd.getDeviceName() !== 'Sony MZ-N910' || !(await getDeviceStatus(iface)).discPresent ||
+      ((await iface.getDiscFlags()) & (DiscFlag.writable | DiscFlag.writeProtected)) !== DiscFlag.writable || await iface.getTrackCount() !== count) {
+    throw new Error('Gapless SP requires a writable standard MD in an MZ-N910 with the expected track count.')
+  }
+  const api = require('netmd-exploits')
+  loadAssembler(api)
+  const factory = await iface.factory()
+  const manager = await api.ExploitStateManager.create(iface, factory)
+  if (manager.device.isHimd || !/^S/.test(manager.device.versionCode) || !api.isCompatible(api.ForceTOCEdit, manager.device)) {
+    throw new Error('This recorder does not support SP album marks.')
+  }
+  return { factory, manager, api }
 }
 
 function formatForDownloadedTrack (format) {
@@ -449,20 +470,14 @@ export function createNetMdJsEngine () {
         if (!disc.title && !disc.fullWidthTitle) {
           try {
             const rawTitle = await iface._getDiscTitle()
-            if (rawTitle) {
-              const delimIdx = rawTitle.indexOf('//')
-              disc.title = delimIdx > 0 ? rawTitle.substring(0, delimIdx) : rawTitle
-            }
+            disc.title = discNameFrom(rawTitle)
           } catch (e) {
             console.warn('netmd-js _getDiscTitle fallback failed:', e.message)
           }
           if (!disc.fullWidthTitle) {
             try {
               const rawFullWidth = await iface._getDiscTitle(true)
-              if (rawFullWidth) {
-                const delimIdx = rawFullWidth.indexOf('\uff0f\uff0f')
-                disc.fullWidthTitle = delimIdx > 0 ? rawFullWidth.substring(0, delimIdx) : rawFullWidth
-              }
+              disc.fullWidthTitle = discNameFrom(rawFullWidth, true)
             } catch (e) {
               // best effort
             }
@@ -482,8 +497,8 @@ export function createNetMdJsEngine () {
               name: t.title || ' ',
               artist: '',
               time: formatTimeFromFrames(t.duration),
-              type: encodingToText(t.encoding),
-              bitrate: encodingToBitrate(t.encoding),
+              type: encodingToText(t.encoding, t.channel),
+              bitrate: encodingToBitrate(t.encoding, t.channel),
               protect: t.protected === TrackFlag.protected ? 'TrPROT' : 'UnProt'
             }))
           }))
@@ -601,7 +616,69 @@ export function createNetMdJsEngine () {
         }
       })
     },
-    async sendTrack (file, trackTitle, onProgress, conversionMode = 'SP', { fasterSp = false } = {}) {
+    async checkSpAlbum () {
+      return withDevice(async iface => {
+        await albumSession(iface, 0)
+      })
+    },
+    async markSpAlbum (token, samples, titles, tick) {
+      return withDevice(async iface => {
+        const { factory, manager, api } = await albumSession(iface, 1)
+        const verify = async () => {
+          if (cachedIface !== iface || await iface.getTrackCount() !== 1 || await iface.getTrackTitle(0, false) !== token) {
+            throw new Error('The recording changed. No track marks were applied.')
+          }
+        }
+        await verify()
+        const { readUTOCSector, writeUTOCSector } = require('netmd-js')
+        const read = async () => Buffer.from(await readUTOCSector(factory, 0))
+        const before = await read()
+        const after = require('../../spAlbum').splitAlbum(before, samples)
+        const path = require('path')
+        const root = path.join(require('@electron/remote').app.getPath('userData'), 'SP backups')
+        fs.mkdirSync(root, { recursive: true })
+        const folder = fs.mkdtempSync(path.join(root, token + '-'))
+        fs.writeFileSync(path.join(folder, 'joined.bin'), before)
+        fs.writeFileSync(path.join(folder, 'marked.bin'), after)
+        fs.writeFileSync(path.join(folder, 'tracks.json'), JSON.stringify({ samples, titles }))
+        const editor = await manager.require(api.ForceTOCEdit)
+        try {
+          await require('../../spAlbum').applyMarks({
+            before,
+            after,
+            verify,
+            read,
+            tick,
+            write: data => writeUTOCSector(factory, 0, data),
+            commit: () => editor.forceTOCEdit()
+          })
+        } finally {
+          await manager.unload(editor)
+        }
+        if (cachedIface !== iface || await iface.getTrackTitle(0, false) !== token || !(await read()).equals(after)) {
+          throw new Error('Could not verify the recorded album. Check the disc before continuing.')
+        }
+        // The N910 can report the old count until the disc is reloaded.
+        // Return the verified map so that no retry can repeat the TOC edit.
+        return after
+      })
+    },
+    async titleSpAlbum (token, after, titles, tick) {
+      return withDevice(async iface => {
+        const { factory } = await albumSession(iface, titles.length)
+        const current = Buffer.from(await require('netmd-js').readUTOCSector(factory, 0))
+        if (!current.equals(after) || await iface.getTrackTitle(0, false) !== token) {
+          throw new Error('The album or its track map changed. No titles were written.')
+        }
+        for (let i = titles.length - 1; i >= 0; i--) {
+          tick()
+          if (cachedIface !== iface || await iface.getTrackTitle(0, false) !== token) throw new Error('Disc changed during titling')
+          await iface.setTrackTitle(i, halfWidthTitle(titles[i]), false)
+          await iface.setTrackTitle(i, fullWidthTitle(titles[i]), true)
+        }
+      })
+    },
+    async sendTrack (file, trackTitle, onProgress, conversionMode = 'SP', { fasterSp = false, spAlbum = false } = {}) {
       return enqueueDeviceOp(async () => {
         const { ipcRenderer } = require('electron')
         if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') {
@@ -631,6 +708,7 @@ export function createNetMdJsEngine () {
             file,
             trackTitle: halfWidthTitle(trackTitle),
             fullWidthTitle: fullWidthTitle(trackTitle) || undefined,
+            spAlbum,
             fasterSp,
             conversionMode
           })
