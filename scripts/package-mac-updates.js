@@ -14,7 +14,7 @@ for (const arch of ['x64', 'arm64']) {
   const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim()
   const built = run('plutil', '-extract', 'CFBundleShortVersionString', 'raw', app + '/Contents/Info.plist')
   if (built !== version) throw new Error('Unexpected bundle version ' + built)
-  run('lipo', '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64', app + '/Contents/MacOS/platinum-md')
+  run('lipo', app + '/Contents/MacOS/platinum-md', '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64')
   run('codesign', '--verify', '--deep', '--strict', app)
   run('xcrun', 'stapler', 'validate', app)
   run('ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, 'downloads/' + files.zip)
