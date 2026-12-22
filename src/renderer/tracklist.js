@@ -212,13 +212,17 @@ function parseJson (content) {
 // and a trailing "(3:42)" or "3:42" duration, so our own export reads back in.
 function parseText (content) {
   const lines = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    // Drop our own summary line ("12 tracks, 48:10")
+    .filter(line => !/^\d+ tracks?, [\d:]+$/.test(line))
   const numbered = /^(\d{1,3})\s*[.):-]?\s+(.*)$/
   const isTrackLine = line => numbered.test(line)
   // A first line that isn't numbered, when the rest are, is the disc title
   let title = ''
   if (lines.length > 1 && !isTrackLine(lines[0]) && lines.slice(1).some(isTrackLine)) title = lines.shift()
-  // Drop our own summary line ("12 tracks, 48:10")
-  const body = lines.filter(line => !/^\d+ tracks?, [\d:]+$/.test(line))
+  // So is one that starts with a number ("24 Hours"), when track 1 comes next
+  const numberOf = line => isTrackLine(line) ? parseInt(line, 10) : null
+  if (!title && lines.length > 1 && lines.every(isTrackLine) && numberOf(lines[0]) !== 0 && numberOf(lines[1]) === 1) title = lines.shift()
+  const body = lines
   // Only treat leading digits as numbering when every line has them, so an
   // unnumbered "99 Problems" keeps its title
   const allNumbered = body.every(isTrackLine)
@@ -257,7 +261,7 @@ function planTitles (discTracks, imported, { includePerformer = false } = {}) {
   return discTracks.map((track, i) => {
     const source = imported.tracks[i]
     let next = source ? source.title : ''
-    if (source && includePerformer && source.performer) next = source.performer + ' - ' + next
+    if (next && includePerformer && source.performer) next = source.performer + ' - ' + next
     const current = cleanTitle(track.name)
     return {
       no: track.no,

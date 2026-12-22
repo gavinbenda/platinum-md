@@ -22,7 +22,8 @@ const {
 // name is external), so match it by name.
 const isRefusal = error => !!error && error.constructor && error.constructor.name === 'NetMDRejected'
 const { recoveryInterface } = require('../../downloads')
-const { discNameFrom } = require('../../groups')
+const { sanitizeFullWidthTitle } = require('netmd-js/dist/utils')
+const { discNameFrom, renamedFullWidth } = require('../../groups')
 const { halfWidthTitle, fullWidthTitle } = require('../../titles')
 const { WebUSB } = require('usb')
 
@@ -272,7 +273,8 @@ function mapDisc (disc, deviceName) {
   const tracks = getTracks(disc).sort((a, b) => a.index - b.index)
   return {
     info: {
-      title: disc.title || disc.fullWidthTitle || '',
+      // Like a track's name: the full-width (Japanese) title when it has one
+      title: (disc.fullWidthTitle && disc.fullWidthTitle.trim()) || disc.title || '',
       device: deviceName || 'NetMD Device',
       availableTime: formatTimeFromFrames(disc.left),
       recordedTime: formatTimeFromFrames(disc.used),
@@ -548,10 +550,12 @@ export function createNetMdJsEngine () {
     async eraseDisc () {
       await withDevice(async (iface) => {
         await iface.eraseDisc()
-        try {
-          await iface.setDiscTitle('')
-        } catch (error) {
-          console.warn('netmd-js: could not clear the disc title after erasing:', error.message)
+        for (const fullWidth of [false, true]) {
+          try {
+            await iface.setDiscTitle('', fullWidth)
+          } catch (error) {
+            console.warn('netmd-js: could not clear the disc title after erasing:', error.message)
+          }
         }
       })
     },
@@ -583,7 +587,18 @@ export function createNetMdJsEngine () {
     },
     async renameDisc (title) {
       await withDevice(async (iface) => {
-        await netmdRenameDisc(iface, String(title))
+        await netmdRenameDisc(iface, halfWidthTitle(title))
+        // As for tracks, always write the full-width title so an old one
+        // doesn't outlive a rename. Not through netmd-js's renameDisc: it looks
+        // for full-width groups in the half-width title, so it would drop them.
+        // Sanitised first (twice: the fallback for characters it can't store
+        // gives ASCII), as setDiscTitle measures the title before doing so.
+        try {
+          const name = sanitizeFullWidthTitle(sanitizeFullWidthTitle(fullWidthTitle(title)))
+          await iface.setDiscTitle(renamedFullWidth(await iface._getDiscTitle(true), name), true)
+        } catch (error) {
+          console.warn('netmd-js: could not set the full-width disc title:', error.message)
+        }
       })
     },
     async moveTrack (from, to) {
@@ -728,7 +743,8 @@ export function createNetMdJsEngine () {
         try {
           const name = iface.netMd.getDeviceName() || ''
           if (factoryMode && !STANDARD_DOWNLOAD.test(name)) {
-            return downloadViaFactoryMode(iface, trackNo - 1, downloadFile, onProgress)
+            // Awaited here, so downloadInProgress stays set until it ends
+            return await downloadViaFactoryMode(iface, trackNo - 1, downloadFile, onProgress)
           }
           const [format, data] = await upload(iface, trackNo - 1, ({ readBytes, totalBytes }) => {
             if (!onProgress || totalBytes <= 0) return

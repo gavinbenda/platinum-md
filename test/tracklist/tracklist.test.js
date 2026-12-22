@@ -87,3 +87,21 @@ test('plans title changes by position, with optional performer', () => {
   const withArtist = planTitles(disc.tracks, imported, { includePerformer: true })
   assert.strictEqual(withArtist[1].next, 'Band - New Two')
 })
+
+test('a disc title that starts with a number is not taken for a track', () => {
+  const read = text => parseListing(text, 'list.txt')
+  for (const title of ['24 Hours', '1 Giant Leap']) {
+    const back = read(exportListing(buildListing({ ...disc, info: { title } }), 'txt'))
+    assert.strictEqual(back.title, title)
+    assert.deepStrictEqual(back.tracks.map(t => t.title), ['Intro', 'Say "Hello", World', ''])
+  }
+  // Numbered lists without a title, one track long or starting at 0
+  const single = read('01. Only (3:42)\n\n1 track, 3:42\n')
+  assert.deepStrictEqual([single.title, single.tracks.map(t => t.title)], ['', ['Only']])
+  assert.deepStrictEqual(read('0. Hidden\n1. First\n').tracks.map(t => t.title), ['Hidden', 'First'])
+})
+
+test('a blank title with a performer leaves the track as it is', () => {
+  const [row] = planTitles([{ no: 0, name: 'Intro' }], { tracks: [{ title: '', performer: 'Band' }] }, { includePerformer: true })
+  assert.deepStrictEqual([row.next, row.changed], ['Intro', false])
+})

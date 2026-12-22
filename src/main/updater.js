@@ -51,9 +51,19 @@ function setupUpdater (getWindow, prepareRestart, deps = {}) {
     }
   }
 
+  // The window whose recorder prepareRestart() released. If the restart then
+  // doesn't happen, the window has to connect to it again.
+  let released = null
+  function resume () {
+    const win = released
+    released = null
+    if (win && deps.resume) deps.resume(win)
+  }
+
   function fallback (error) {
     console.warn('[updater]', error.message)
-    return send({ ...status, state: 'manual', message: 'Automatic update failed. Download the installer instead.' })
+    send({ ...status, state: 'manual', message: 'Automatic update failed. Download the installer instead.' })
+    resume()
   }
 
   if (native) {
@@ -128,7 +138,13 @@ function setupUpdater (getWindow, prepareRestart, deps = {}) {
     send({ ...status, state: 'restarting' })
     try {
       if (!await prepareRestart(win)) {
-        send({ ...status, state: 'ready', message: 'Finish recorder activity before restarting.' })
+        if (status.state === 'restarting') send({ ...status, state: 'ready', message: 'Finish recorder activity before restarting.' })
+        return false
+      }
+      released = win
+      // The update failed while the recorder was being released
+      if (status.state !== 'restarting') {
+        resume()
         return false
       }
       if (linux) {
@@ -143,7 +159,7 @@ function setupUpdater (getWindow, prepareRestart, deps = {}) {
           console.warn('[updater] Linux install', error.message)
           send({ ...status, state: 'error', message: 'Installation cancelled or failed. Check for updates to try again.' })
           // prepareRestart closed USB. Reconnect immediately if authorisation failed.
-          if (typeof deps.resume === 'function') deps.resume(win)
+          resume()
           return false
         }
       } else {

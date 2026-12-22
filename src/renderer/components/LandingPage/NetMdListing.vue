@@ -149,17 +149,17 @@
       <!-- One list for grouped and plain discs. Rows match the file panel's
            exactly (57px, same column widths) so the two sides line up. -->
       <template v-for="row in displayRows">
-        <div v-if="row.kind === 'group'" :key="row.key" @click="row.name && canTarget ? toggleTarget(row.name) : toggleGroup(row.gIdx)" role="button"
+        <div v-if="row.kind === 'group'" :key="row.key" @click="row.name && canTarget ? toggleTarget(row.gIdx) : toggleGroup(row.gIdx)" role="button"
              @dragover="groupDragOver(row, $event)" @drop="trackDrop($event)"
-             :title="row.name && canTarget ? (transferTarget === row.name ? 'Click to stop transferring into this group' : 'Click to transfer new tracks into this group') : ''"
+             :title="row.name && canTarget ? (isTarget(row.gIdx) ? 'Click to stop transferring into this group' : 'Click to transfer new tracks into this group') : ''"
              class="group/grp relative w-full h-[57px] box-border flex items-center border-b text-left transition-colors cursor-pointer"
-             :class="[transferTarget === row.name && row.name ? 'border-red-400/60 bg-red-500/[0.14] shadow-[inset_3px_0_0_#ef4444]' : 'border-red-500/10 bg-red-500/[0.03] hover:bg-red-500/[0.07]', dropAt && dropAt.kind === 'group' && dropAt.gIdx === row.gIdx ? 'outline outline-2 outline-red-500 -outline-offset-2' : '']">
+             :class="[isTarget(row.gIdx) ? 'border-red-400/60 bg-red-500/[0.14] shadow-[inset_3px_0_0_#ef4444]' : 'border-red-500/10 bg-red-500/[0.03] hover:bg-red-500/[0.07]', dropAt && dropAt.kind === 'group' && dropAt.gIdx === row.gIdx ? 'outline outline-2 outline-red-500 -outline-offset-2' : '']">
           <span class="w-14 shrink-0 flex justify-center" @click.stop="toggleGroup(row.gIdx)" title="Show or hide the tracks">
             <i class="fas text-[10px]" :class="isGroupExpanded(row.gIdx) ? 'fa-chevron-down text-red-500' : 'fa-chevron-right text-slate-600'"></i>
           </span>
           <span class="flex-1 px-4 text-[10px] font-black uppercase tracking-widest truncate" :class="isGroupExpanded(row.gIdx) ? 'text-white' : 'text-slate-500'">
             <i class="fas fa-folder mr-2" :class="isGroupExpanded(row.gIdx) ? 'text-red-500' : 'text-slate-600'"></i>{{ row.name || 'Ungrouped' }}
-            <span v-if="transferTarget === row.name && row.name" class="ml-3 px-1.5 py-0.5 text-[8px] tracking-wider bg-red-500 text-black">Transfers go here</span>
+            <span v-if="isTarget(row.gIdx)" class="ml-3 px-1.5 py-0.5 text-[8px] tracking-wider bg-red-500 text-black">Transfers go here</span>
           </span>
           <span class="w-[130px] shrink-0 text-center text-[9px] text-red-900 font-black uppercase tabular-nums">{{ row.count }} {{ row.count === 1 ? 'track' : 'tracks' }}</span>
           <div v-if="row.name" class="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1.5 pl-6 bg-gradient-to-r from-transparent via-[#0d0a10] to-[#0d0a10] opacity-0 pointer-events-none group-hover/grp:opacity-100 group-hover/grp:pointer-events-auto transition-opacity">
@@ -265,7 +265,7 @@ import { history } from '@/history'
 import { parseTime, formatDuration } from '@/tracklist'
 import { storageMeter } from '@/discspace'
 import { parseTrackTitle } from '@/titles'
-import { groupTracks, renameGroup, ungroup, afterTracksDeleted, afterTrackMoved } from '@/groups'
+import { groupRef, findGroup, groupTracks, renameGroup, ungroup, afterTracksDeleted, afterTrackMoved } from '@/groups'
 import TrackListModal from './TrackListModal'
 import path from 'path'
 const { saveDownload } = require('@/downloads')
@@ -470,10 +470,7 @@ export default {
       // Keep the selection while it still means the same tracks
       this.selected = sameDisc ? this.selected.map(s => this.tracks.find(t => t.no === s.no)).filter(Boolean) : []
       // A target group that no longer exists (ungrouped, other disc) is dropped
-      if (this.transferTarget && !this.groups.some(group => group.name === this.transferTarget)) {
-        this.transferTarget = null
-        bus.$emit('netmd-status', { transferTarget: null })
-      }
+      if (this.transferTarget && findGroup(this.namedGroups(), this.transferTarget) === -1) this.setTarget(null)
     },
     rescan: function () {
       return device.rescan()
@@ -505,26 +502,41 @@ export default {
     namedIndex: function (gIdx) {
       return this.groups.slice(0, gIdx + 1).filter(group => group.name).length - 1
     },
-    toggleTarget: function (title) {
-      this.transferTarget = this.transferTarget === title ? null : title
-      bus.$emit('netmd-status', { transferTarget: this.transferTarget })
+    // The group transfers go into: a groupRef() (src/renderer/groups.js), or null
+    setTarget: function (target) {
+      this.transferTarget = target
+      bus.$emit('netmd-status', { transferTarget: target })
+    },
+    isTarget: function (gIdx) {
+      return !!this.transferTarget && !!this.groups[gIdx].name && findGroup(this.namedGroups(), this.transferTarget) === this.namedIndex(gIdx)
+    },
+    toggleTarget: function (gIdx) {
+      this.setTarget(this.isTarget(gIdx) ? null : groupRef(this.namedGroups(), this.namedIndex(gIdx)))
+    },
+    // Groups are about to change from `before` to `after`. If that adds or
+    // removes one titled like the target, which one it means is unclear: drop it
+    checkTarget: function (before, after) {
+      const title = this.transferTarget && this.transferTarget.title
+      const count = groups => groups.filter(group => group.title === title).length
+      if (title && count(before) !== count(after)) this.setTarget(null)
     },
     groupSelected: async function () {
       if (discLocked()) return
       const tracks = this.selected.map(track => track.no)
+      const expectedDisc = device.state.disc
       try {
         groupTracks(this.namedGroups(), tracks, 'check') // validate before asking for a name
       } catch (error) {
         await this.$bvModal.msgBoxOk(error.message, { title: 'Can\'t group these tracks', centered: true })
         return
       }
-      this.groupDraft = { tracks }
+      this.groupDraft = { tracks, expectedDisc }
       this.groupNameDraft = ''
       this.$refs['group-name'].show()
     },
     renameGroupPrompt: function (gIdx) {
       if (discLocked()) return
-      this.groupDraft = { index: this.namedIndex(gIdx) }
+      this.groupDraft = { index: this.namedIndex(gIdx), expectedDisc: device.state.disc }
       this.groupNameDraft = this.groups[gIdx].name
       this.$refs['group-name'].show()
     },
@@ -532,13 +544,18 @@ export default {
       const draft = this.groupDraft
       const title = this.groupNameDraft.trim()
       if (!draft) return
+      const named = this.namedGroups()
       if (draft.index !== undefined) {
+        const group = named[draft.index]
+        if (!group || !title || title === group.title) return
+        const next = renameGroup(named, draft.index, title)
+        const wasTarget = findGroup(named, this.transferTarget) === draft.index
+        const done = this.applyGroups(next, `Renamed a group to "${title}"`, draft.expectedDisc)
         // Keep it as the transfer target under its new name
-        const oldTitle = (this.namedGroups()[draft.index] || {}).title
-        if (oldTitle && oldTitle === this.transferTarget && title) this.toggleTarget(title)
-        await this.applyGroups(renameGroup(this.namedGroups(), draft.index, title), `Renamed a group to "${title}"`)
+        if (wasTarget) this.setTarget(groupRef(next, next.findIndex(g => g.tracks.includes(group.tracks[0]))))
+        await done
       } else {
-        await this.applyGroups(groupTracks(this.namedGroups(), draft.tracks, title), `Grouped ${draft.tracks.length} ${draft.tracks.length === 1 ? 'track' : 'tracks'} as "${title || 'New group'}"`)
+        await this.applyGroups(groupTracks(named, draft.tracks, title), `Grouped ${draft.tracks.length} ${draft.tracks.length === 1 ? 'track' : 'tracks'} as "${title || 'New group'}"`, draft.expectedDisc)
       }
     },
     ungroupGroup: async function (gIdx) {
@@ -546,8 +563,9 @@ export default {
       const name = this.groups[gIdx].name
       await this.applyGroups(ungroup(this.namedGroups(), this.namedIndex(gIdx)), `Ungrouped "${name}"`)
     },
-    applyGroups: async function (groups, summary) {
-      await this.perform('Updating groups', engine => engine.setGroups(groups), { log: { type: 'groups', details: { summary } } })
+    applyGroups: async function (groups, summary, expectedDisc = device.state.disc) {
+      this.checkTarget(this.namedGroups(), groups)
+      await this.perform('Updating groups', engine => engine.setGroups(groups), { log: { type: 'groups', details: { summary } }, options: { expectedDisc } })
       this.selected = []
     },
     // Runs a disc action and writes how it went to History
@@ -569,6 +587,7 @@ export default {
       const track = this.tracks.find(t => t.no === no)
       if (!track || this.isBusy || discLocked()) return
       this.editingTrack = no
+      this.editingDisc = device.state.disc
       this.editingName = track.name.trim()
       // Make sure a collapsed group shows the track being edited
       this.groups.forEach((group, i) => {
@@ -603,7 +622,7 @@ export default {
         }
         this.perform('Renaming track ' + (no + 1), engine => engine.renameTrack(no, title), {
           log: { type: 'rename', details: { track: no + 1, title } },
-          options: { patch: (disc, stored) => renamedTrack(disc, no, stored || name) }
+          options: { expectedDisc: this.editingDisc, patch: (disc, stored) => renamedTrack(disc, no, stored || name) }
         })
       }
       const next = no + step
@@ -614,6 +633,7 @@ export default {
     },
     openImport: function () {
       if (discLocked()) return
+      this.importDisc = device.state.disc
       this.$refs.tracklist.open('import')
     },
     getFileTitles: function () {
@@ -628,7 +648,7 @@ export default {
           await engine.renameTrack(rename.no, rename.title)
         }
         if (discTitle) await engine.renameDisc(discTitle)
-      })
+      }, { expectedDisc: this.importDisc })
     },
     closeMenu: function () {
       this.menuOpen = false
@@ -702,37 +722,43 @@ export default {
     },
     eraseDisc: async function () {
       if (discLocked()) return
+      // The disc being asked about: another may be put in before the answer
+      const expectedDisc = device.state.disc
       const count = this.tracks.length
       if (!(await this.confirmAction(`Erase all ${count} ${count === 1 ? 'track' : 'tracks'} and the title from "${this.info.title || 'this disc'}"? This cannot be undone.`, 'Erase disc'))) return
-      await this.perform('Erasing the disc', engine => engine.eraseDisc(), { log: { type: 'erase', details: { count } } })
+      await this.perform('Erasing the disc', engine => engine.eraseDisc(), { log: { type: 'erase', details: { count } }, options: { expectedDisc } })
     },
     deleteSelectedTracks: async function () {
       if (discLocked()) return
       const count = this.selected.length
       if (count === 0) return
-      if (!(await this.confirmAction(`Delete ${count} selected ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
+      const expectedDisc = device.state.disc
       const nos = this.selected.map(track => track.no)
+      if (!(await this.confirmAction(`Delete ${count} selected ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
       const numbers = [...nos].sort((a, b) => a - b).map(no => no + 1).join(', ')
-      await this.deleteTracksKeepingGroups(nos, count === 1 ? 'Deleting track ' + numbers : `Deleting ${count} tracks`, { count, tracks: numbers })
+      await this.deleteTracksKeepingGroups(nos, count === 1 ? 'Deleting track ' + numbers : `Deleting ${count} tracks`, { count, tracks: numbers }, expectedDisc)
     },
     deleteTrackSingle: async function (trackNo) {
       if (discLocked()) return
+      const expectedDisc = device.state.disc
       const track = this.tracks.find(t => t.no === trackNo)
       const name = track && track.name.trim() ? `"${track.name.trim()}"` : 'this track'
       if (!(await this.confirmAction(`Delete track ${trackNo + 1}, ${name}, from the disc? This cannot be undone.`, 'Delete'))) return
-      await this.deleteTracksKeepingGroups([trackNo], 'Deleting track ' + (trackNo + 1), { count: 1, tracks: String(trackNo + 1) })
+      await this.deleteTracksKeepingGroups([trackNo], 'Deleting track ' + (trackNo + 1), { count: 1, tracks: String(trackNo + 1) }, expectedDisc)
     },
     // Delete tracks highest-first (each delete moves later tracks up), then
     // rewrite the groups to match: they're stored as track ranges that don't
     // move by themselves, so later groups would point at the wrong tracks
-    deleteTracksKeepingGroups: async function (nos, label, details) {
+    deleteTracksKeepingGroups: async function (nos, label, details, expectedDisc) {
       const groupsBefore = this.namedGroups()
-      await this.perform(label, async engine => {
+      const groupsAfter = afterTracksDeleted(groupsBefore, nos)
+      const deleted = await this.perform(label, async engine => {
         for (const no of [...nos].sort((a, b) => b - a)) {
           await engine.deleteTrack(no, no)
         }
-        if (groupsBefore.length && engine.setGroups) await engine.setGroups(afterTracksDeleted(groupsBefore, nos))
-      }, { log: { type: 'delete', details } })
+        if (groupsBefore.length && engine.setGroups) await engine.setGroups(groupsAfter)
+      }, { log: { type: 'delete', details }, options: { expectedDisc } })
+      if (deleted) this.checkTarget(groupsBefore, groupsAfter)
       this.selected = []
     },
     // Delete a group and its tracks from the disc (Ungroup keeps the tracks)
@@ -740,15 +766,17 @@ export default {
       if (discLocked()) return
       const group = this.groups[gIdx]
       if (!group) return
+      const expectedDisc = device.state.disc
       const nos = group.tracks.map(track => track.id)
       const count = nos.length
       if (!(await this.confirmAction(`Delete the group "${group.name}" and its ${count} ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
-      await this.deleteTracksKeepingGroups(nos, `Deleting "${group.name}"`, { count, group: group.name, tracks: nos.map(no => no + 1).join(', ') })
+      await this.deleteTracksKeepingGroups(nos, `Deleting "${group.name}"`, { count, group: group.name, tracks: nos.map(no => no + 1).join(', ') }, expectedDisc)
     },
     showRenameModal: function (trackNo, title) {
       if (discLocked()) return
       this.renameTrackName = title
       this.renameTrackId = trackNo
+      this.renameTrackDisc = device.state.disc
       this.$refs['rename-track'].show()
     },
     renameTrack: function () {
@@ -756,7 +784,7 @@ export default {
       const title = this.renameTrackName
       return this.perform('Renaming track ' + (no + 1), engine => engine.renameTrack(no, title), {
         log: { type: 'rename', details: { track: no + 1, title } },
-        options: { patch: (disc, stored) => renamedTrack(disc, no, stored || title.trim() || ' ') }
+        options: { expectedDisc: this.renameTrackDisc, patch: (disc, stored) => renamedTrack(disc, no, stored || title.trim() || ' ') }
       })
     },
     showRenameDiscModal: function () {
@@ -766,18 +794,19 @@ export default {
     showMoveTrackModal: function (trackNo) {
       if (discLocked()) return
       this.oldTrackPosition = trackNo
+      this.moveDisc = device.state.disc
       this.$refs['move-track'].show()
     },
     moveTrack: function () {
       const from = this.oldTrackPosition
       const to = Math.max(0, Math.min(this.tracks.length - 1, this.newTrackPosition - 1))
-      return this.moveWithGroups(from, to)
+      return this.moveWithGroups(from, to, undefined, this.moveDisc)
     },
     // Move a track and keep the groups right: they're stored as track ranges
     // that don't follow a move (src/renderer/groups.js afterTrackMoved).
-    // join: the group the track should end up in (null for none), or
-    // undefined to join whichever group it lands inside of.
-    moveWithGroups: async function (from, to, join) {
+    // join: the group the track should end up in (namedGroups index; null for
+    // none), or undefined to join whichever group it lands inside of.
+    moveWithGroups: async function (from, to, join, expectedDisc = device.state.disc) {
       const groups = this.namedGroups()
       let next
       try {
@@ -788,16 +817,18 @@ export default {
       }
       const changedGroups = JSON.stringify(next) !== JSON.stringify(groups)
       if (from === to && !changedGroups) return
-      await this.perform('Moving track ' + (from + 1), async engine => {
+      const moved = await this.perform('Moving track ' + (from + 1), async engine => {
         if (from !== to) await engine.moveTrack(from, to)
         if (changedGroups && engine.setGroups) await engine.setGroups(next)
-      }, { log: { type: 'move', details: { from: from + 1, to: to + 1 } } })
+      }, { log: { type: 'move', details: { from: from + 1, to: to + 1 } }, options: { expectedDisc } })
+      if (moved) this.checkTarget(groups, next)
       this.selected = []
     },
     // ---- Drag to reorder ----------------------------------------------------
     trackDragStart: function (no, event) {
       if (discLocked()) { event.preventDefault(); return }
       this.dragTrack = no
+      this.dragDisc = device.state.disc
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData('application/x-pmd-disc-track', String(no))
     },
@@ -825,20 +856,20 @@ export default {
       let insertAt
       let join
       const groupOf = no => {
-        const group = this.groups.find(g => g.name && g.tracks.some(t => t.id === no))
-        return group ? group.name : null
+        const index = this.namedGroups().findIndex(group => group.tracks.includes(no))
+        return index === -1 ? null : index
       }
       if (at.kind === 'group') {
         // The end of the group
         const group = this.groups[at.gIdx]
         insertAt = Math.max(...group.tracks.map(t => t.id)) + 1
-        join = group.name
+        join = this.namedIndex(at.gIdx)
       } else {
         insertAt = at.no + (at.after ? 1 : 0)
         join = groupOf(at.no)
       }
       const to = from < insertAt ? insertAt - 1 : insertAt
-      this.moveWithGroups(from, to, join)
+      this.moveWithGroups(from, to, join, this.dragDisc)
     },
     // Playback buttons. A failure here is logged, not shown in a dialog
     runAction: function (action, trackNo = 0) {

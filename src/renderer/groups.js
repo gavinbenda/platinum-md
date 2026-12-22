@@ -35,14 +35,32 @@ function ungroup (groups, index) {
   return normalise(groups.filter((_, i) => i !== index))
 }
 
-// A track has been moved to `position` (just after the target group's last
-// track): tracks from there on shift down one, and the target gains it.
-function insertIntoGroup (groups, targetTitle, position) {
-  return normalise(groups.map(group => ({
+// Two groups can share a title ("New group" is the default), so a chosen group
+// is remembered as { title, nth }: which one of that title, in disc order.
+const sameTitle = (groups, title) => groups
+  .map((group, index) => ({ index, title: group.title, first: Math.min(...group.tracks) }))
+  .filter(group => group.title === title)
+  .sort((a, b) => a.first - b.first)
+
+function groupRef (groups, index) {
+  const { title } = groups[index]
+  return { title, nth: sameTitle(groups, title).findIndex(group => group.index === index) }
+}
+
+// The index of the group a groupRef() means, or -1 if it's gone
+function findGroup (groups, ref) {
+  const found = ref && sameTitle(groups, ref.title)[ref.nth]
+  return found ? found.index : -1
+}
+
+// A track has been moved to `position` (just after the last track of the group
+// at index `target`): tracks from there on shift down one, and it gains it.
+function insertIntoGroup (groups, target, position) {
+  return normalise(groups.map((group, i) => ({
     title: group.title,
     tracks: [
       ...group.tracks.map(n => n >= position ? n + 1 : n),
-      ...(group.title === targetTitle ? [position] : [])
+      ...(i === target ? [position] : [])
     ]
   })))
 }
@@ -60,7 +78,7 @@ function afterTracksDeleted (groups, deleted) {
 
 // After moving track `from` to position `to` on a disc of `count` tracks.
 // Every track's number changes as in an array splice; the moved track joins
-// the group titled `join`, or, if join is undefined, the group it lands
+// the group at index `join` (null for none), or, if join is undefined, the group it lands
 // inside of (both neighbours in it), else no group. Throws if a group would
 // end up split.
 function afterTrackMoved (groups, count, from, to, join) {
@@ -69,14 +87,11 @@ function afterTrackMoved (groups, count, from, to, join) {
   const newIndex = old => order.indexOf(old)
   const moved = groups.map(group => ({ title: group.title, tracks: group.tracks.filter(n => n !== from).map(newIndex) }))
   if (join === undefined) {
-    const owner = n => moved.find(group => group.tracks.includes(n))
+    const owner = n => moved.findIndex(group => group.tracks.includes(n))
     const before = owner(to - 1)
-    join = before && before === owner(to + 1) ? before.title : null
+    join = before !== -1 && before === owner(to + 1) ? before : null
   }
-  if (join) {
-    const target = moved.find(group => group.title === join)
-    if (target) target.tracks.push(to)
-  }
+  if (join !== null && moved[join]) moved[join].tracks.push(to)
   const result = normalise(moved)
   const split = result.find(group => !consecutive(group.tracks))
   if (split) throw new Error(`That would split the group "${split.title}". Drop the track inside the group or outside it.`)
@@ -95,4 +110,16 @@ function discNameFrom (raw, fullWidth = false) {
   return first
 }
 
-module.exports = { discNameFrom, groupTracks, renameGroup, ungroup, insertIntoGroup, afterTracksDeleted, afterTrackMoved, normalise, consecutive }
+// The raw full-width disc title with the disc's name replaced ('' for none)
+// and its groups kept. Name in full-width characters.
+function renamedFullWidth (raw, name) {
+  const end = raw.indexOf('／／')
+  if (end === -1) return name
+  // The first entry is the disc's name, or on an untitled disc a group
+  const untitled = !raw.startsWith('０；') && discNameFrom(raw, true) === ''
+  const groups = untitled ? raw : raw.slice(end + 2)
+  if (!groups) return name
+  return name ? `０；${name}／／${groups}` : groups
+}
+
+module.exports = { discNameFrom, renamedFullWidth, groupRef, findGroup, groupTracks, renameGroup, ungroup, insertIntoGroup, afterTracksDeleted, afterTrackMoved, normalise, consecutive }

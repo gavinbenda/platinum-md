@@ -12,6 +12,7 @@
 // The token is kept by the main process (electron-store) and never leaves it.
 const fs = require('fs')
 const crypto = require('crypto')
+const { pipeline } = require('stream/promises')
 const { PlexAPI } = require('@lukehagar/plexjs')
 const { IncludeHttps, IncludeRelay, IncludeIPv6 } = require('@lukehagar/plexjs/sdk/models/operations')
 const { ResponseValidationError, SDKError } = require('@lukehagar/plexjs/sdk/models/errors')
@@ -224,22 +225,26 @@ function createPlexService ({ store, product = 'Platinum-MD', version = '0', fet
     }
     if (!response.ok) throw new PlexError(`Plex answered ${response.status} ${response.statusText} for this track.`, response.status)
     const total = Number(response.headers.get('content-length')) || size || 0
-    const file = fs.createWriteStream(out)
     let received = 0
     let lastPercent = -1
-    try {
+    async function * chunks () {
       const reader = response.body.getReader()
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        received += value.length
-        if (!file.write(Buffer.from(value))) await new Promise(resolve => file.once('drain', resolve))
-        const percent = total ? Math.floor(received / total * 100) : 0
-        if (percent !== lastPercent) { lastPercent = percent; onProgress(percent, received) }
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) return
+          received += value.length
+          yield Buffer.from(value)
+          const percent = total ? Math.floor(received / total * 100) : 0
+          if (percent !== lastPercent) { lastPercent = percent; onProgress(percent, received) }
+        }
+      } finally {
+        // Writing failed (e.g. a full disk): stop downloading too
+        reader.cancel().catch(() => {})
       }
-    } finally {
-      await new Promise(resolve => file.end(resolve))
     }
+    // Rejects if either side fails, and closes both
+    await pipeline(chunks, fs.createWriteStream(out))
     if (total && received < total) throw new PlexError('The download from Plex stopped before the end of the file.')
     return { out, bytes: received, relay: server.relay }
   }

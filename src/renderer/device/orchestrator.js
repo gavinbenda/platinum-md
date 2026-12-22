@@ -36,6 +36,7 @@ const DEFAULT_LIMITS = {
   read: 90000, // a full disc read, including fixing broken group ranges
   edit: 60000, // rename, move, delete, groups, erase
   check: 10000, // the quick "is it still the same disc?" query
+  release: 20000, // letting go of the old connection when settings change
   control: 15000, // play, pause, stop, skip
   idleTransfer: 90000, // a transfer with no progress for this long
   idleDownload: 60000, // the same for a download
@@ -48,6 +49,7 @@ const DEFAULT_LIMITS = {
   connectAttempts: 3, // a just-plugged-in recorder can refuse the first read
   connectRetryGap: 2000,
   busyChecks: 10, // a recorder still loading a disc refuses checks; after this many in a row, say so
+  busyRetry: 3000, // between tries at re-reading after an operation, while refused
   discPoll: 3000 // while idle, look for the disc being swapped, taken out or put in
   // (ejecting doesn't disconnect the recorder from USB)
 }
@@ -109,6 +111,7 @@ function createOrchestrator (deps) {
   let busyChecks = 0 // checks the recorder has refused in a row
   let pending = 0 // operations queued or running
   let stopped = false
+  let readings = 0 // full disc reads; each listing carries its number (disc.reading)
 
   const set = changes => Object.assign(state, changes)
   const isOnline = () => !stopped && [STATUS.READY, STATUS.NO_DISC].includes(state.status)
@@ -144,17 +147,31 @@ function createOrchestrator (deps) {
     })
   }
 
-  // An operation ran out of time. Drop the connection without waiting for it
-  // (it may never finish), and say so. Only unplugging clears this.
+  // Ask an engine for something, with a time limit. When it passes, that
+  // engine's connection is dropped without waiting for it (it may never
+  // finish), even if the recorder has since been unplugged or the settings
+  // changed: whatever is queued next would otherwise wait behind it.
+  async function ask (engine, label, ms, work, idle) {
+    try {
+      return await limited(label, ms, work, idle)
+    } catch (error) {
+      if (error instanceof TimeLimitError) {
+        try {
+          if (engine.abandon) engine.abandon()
+        } catch (e) {
+          // Nothing more to do
+        }
+      }
+      throw error
+    }
+  }
+
+  // An operation ran out of time (ask() has dropped its connection): say so.
+  // Only unplugging clears this. Only for work from the current generation; an
+  // older one's recorder is gone, and the state has moved on.
   function abandon (label, error) {
     generation++
     stopDiscPoll()
-    const engine = deps.engine(volume)
-    try {
-      if (engine.abandon) engine.abandon()
-    } catch (e) {
-      // Nothing more to do; the state below is what matters
-    }
     // What's on the disc is unknown now, so don't keep showing it
     set({ status: STATUS.UNRESPONSIVE, error: message(error), activity: '', disc: null })
     record('error', { action: label, message: message(error) + ' Unplug it and plug it back in.' })
@@ -172,7 +189,7 @@ function createOrchestrator (deps) {
   async function readDisc (label = 'Reading the disc') {
     const gen = generation
     const engine = deps.engine(volume)
-    const result = await limited(label, limits.read, () => engine.readDisc())
+    const result = await ask(engine, label, limits.read, () => engine.readDisc())
     if (gen !== generation) return
     if (result.busy) throw new BusyError()
     if (result.repairedGroups) record('groups', { summary: 'Fixed groups that pointed past the end of the disc', ok: true })
@@ -187,9 +204,40 @@ function createOrchestrator (deps) {
       status: STATUS.READY,
       error: null,
       activity: '',
-      disc: { info: result.info, tracks: result.tracks, groups: result.groups || [] },
+      disc: { reading: ++readings, info: result.info, tracks: result.tracks, groups: result.groups || [] },
       recorder: { ...(state.recorder || {}), name: result.deviceName || (state.recorder && state.recorder.name) || result.info.device }
     })
+  }
+
+  // Re-read after an operation. Right after writing, the recorder may refuse
+  // for a while, as it does while loading a disc: wait as long as the idle
+  // checks would before calling that an error.
+  async function rereadDisc () {
+    const gen = generation
+    for (let refused = 1; ; refused++) {
+      try {
+        return await readDisc('Reading the disc')
+      } catch (error) {
+        if (gen !== generation) return
+        if (!(error instanceof BusyError) || refused >= limits.busyChecks) throw error
+        set({ activity: WAITING })
+        await sleep(limits.busyRetry)
+        if (gen !== generation) return
+      }
+    }
+  }
+
+  // Checking for, or reading, a changed disc failed. `before` is the status to
+  // go back to while the recorder is still loading the disc.
+  function checkFailed (before, error) {
+    if (error instanceof TimeLimitError) return abandon('Checking the disc', error)
+    // Still loading a disc: say so, keep what's listed, look again on the
+    // next check; only a recorder that never settles is an error
+    if (error instanceof BusyError && ++busyChecks < limits.busyChecks) {
+      return set({ status: before, activity: WAITING })
+    }
+    busyChecks = 0
+    set({ status: STATUS.ERROR, error: message(error), activity: '', disc: null })
   }
 
   // Readiness and authorization run outside the recorder queue. Only the
@@ -336,7 +384,9 @@ function createOrchestrator (deps) {
     const recovering = state.recorder && state.recorder.mode === 'himd' && deps.mode() === 'himd'
     set({ status: STATUS.CONNECTING, disc: null, error: null, activity: 'Switching recorder connections…', attempt: 0 })
     try {
-      if (previousEngine && previousEngine.disconnect) await enqueue(() => previousEngine.disconnect())
+      if (previousEngine && previousEngine.disconnect) {
+        await enqueue(() => ask(previousEngine, 'Releasing the recorder', limits.release, () => previousEngine.disconnect()))
+      }
     } catch (error) {
       // An unplug during release can already have closed the device.
     }
@@ -362,7 +412,7 @@ function createOrchestrator (deps) {
   async function discChanged () {
     const engine = deps.engine(volume)
     if (!engine.discSignature || signature === null) return false
-    const now = await limited('Checking the disc', limits.check, () => engine.discSignature())
+    const now = await ask(engine, 'Checking the disc', limits.check, () => engine.discSignature())
     if (now.busy) throw new BusyError()
     return now.signature !== signature
   }
@@ -383,7 +433,7 @@ function createOrchestrator (deps) {
       if (!engine.discSignature) return
       let before = state.status
       try {
-        const now = await limited('Checking the disc', limits.check, () => engine.discSignature())
+        const now = await ask(engine, 'Checking the disc', limits.check, () => engine.discSignature())
         if (gen !== generation) return
         if (now.busy) throw new BusyError()
         const settled = () => { busyChecks = 0; if (state.activity === WAITING) set({ activity: '' }) }
@@ -395,14 +445,7 @@ function createOrchestrator (deps) {
         busyChecks = 0
       } catch (error) {
         if (gen !== generation) return
-        if (error instanceof TimeLimitError) return abandon('Checking the disc', error)
-        // Still loading a disc: say so, keep what's listed, look again on the
-        // next check; only a recorder that never settles is an error
-        if (error instanceof BusyError && ++busyChecks < limits.busyChecks) {
-          return set({ status: before, activity: WAITING })
-        }
-        busyChecks = 0
-        set({ status: STATUS.ERROR, error: message(error), activity: '', disc: null })
+        checkFailed(before, error)
       }
     })
   }
@@ -431,9 +474,13 @@ function createOrchestrator (deps) {
   //     reread    read the disc afterwards (default: true for edits and
   //               transfers). Also done after a failed edit, since it may have
   //               partly applied.
+  //     expectedDisc  state.disc as it was when the user was asked or the work
+  //               was prepared: refused if the disc has been read again since,
+  //               as its track numbers may mean other tracks (or another disc)
   //     patch     (disc, result) => disc: update the listing directly instead of
   //               re-reading, when the result is known exactly
-  // Rejects with the operation's own error; the state shows the outcome.
+  // Rejects with the operation's own error only. If it worked but the disc
+  // couldn't be read again afterwards, it resolves and the state says so.
   function run (label, work, options = {}) {
     const kind = options.kind || 'edit'
     const guard = options.guard !== undefined ? options.guard : kind !== 'control'
@@ -442,21 +489,27 @@ function createOrchestrator (deps) {
     return enqueue(async () => {
       const allowed = state.status === STATUS.READY || (kind === 'control' && state.status === STATUS.NO_DISC)
       if (stopped || gen !== generation || !allowed) throw new Error(notReadyReason())
-      if ('expectedDisc' in options && options.expectedDisc !== state.disc) {
-        throw new Error('The disc changed during preparation. Check the listing before trying again.')
+      if ('expectedDisc' in options && !(options.expectedDisc && state.disc && options.expectedDisc.reading === state.disc.reading)) {
+        throw new Error('The disc or its track list has changed since, so nothing was done. Check the listing and try again.')
       }
       if (guard) {
         let changed
         try {
           changed = await discChanged()
         } catch (error) {
-          if (error instanceof TimeLimitError) abandon('Checking the disc', error)
+          if (error instanceof TimeLimitError && gen === generation) abandon('Checking the disc', error)
           throw error
         }
         if (stopped || gen !== generation) throw new Error(notReadyReason())
         if (changed) {
+          const before = state.status
           set({ status: STATUS.WORKING, activity: 'Reading the new disc' })
-          await readDisc('Reading the disc')
+          try {
+            await readDisc('Reading the disc')
+          } catch (error) {
+            if (gen === generation) checkFailed(before, error)
+            throw new Error('The disc in the recorder has changed, so nothing was done.')
+          }
           throw new Error('The disc in the recorder has changed, so nothing was done. The list now shows the disc that\'s in it.')
         }
       }
@@ -472,10 +525,10 @@ function createOrchestrator (deps) {
       let failure = null
       let value
       try {
-        value = await limited(label, ms, tick => work(engine, tick), idle)
+        value = await ask(engine, label, ms, tick => work(engine, tick), idle)
       } catch (error) {
         if (error instanceof TimeLimitError) {
-          abandon(label, error)
+          if (gen === generation) abandon(label, error)
           throw error
         }
         failure = error
@@ -488,17 +541,15 @@ function createOrchestrator (deps) {
         if (!failure && options.patch && state.disc) {
           set({ disc: options.patch(state.disc, value), status: STATUS.READY, activity: '' })
         } else if (reread || (failure && kind === 'edit')) {
-          await readDisc('Reading the disc')
+          await rereadDisc()
         } else {
           set({ status: previous === STATUS.NO_DISC ? STATUS.NO_DISC : STATUS.READY, activity: '' })
         }
       } catch (error) {
-        if (error instanceof TimeLimitError) {
-          abandon('Reading the disc', error)
-        } else if (gen === generation) {
-          set({ status: STATUS.ERROR, error: message(error), activity: '', disc: null })
+        if (gen === generation) {
+          if (error instanceof TimeLimitError) abandon('Reading the disc', error)
+          else set({ status: STATUS.ERROR, error: message(error), activity: '', disc: null })
         }
-        if (!failure) throw error
       }
       if (failure) throw failure
       return value

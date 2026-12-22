@@ -15,14 +15,15 @@ function fixture ({ signed = true, current = '2.0.0-alpha.3', arch = 'arm64' } =
   const ipc = {}
   const sender = { send: (_, status) => { env.status = status } }
   const win = { isDestroyed: () => false, webContents: sender }
-  const env = { enabled: true, checks: 0, restarts: 0, requests: 0, release: release(), ipc, sender }
+  const env = { enabled: true, checks: 0, restarts: 0, resumed: 0, requests: 0, release: release(), ipc, sender }
   const updater = Object.assign(new EventEmitter(), {
     setFeedURL: ({ url }) => { env.url = url },
     checkForUpdates: () => { env.checks++ },
-    quitAndInstall: () => { env.restarts++ }
+    quitAndInstall: () => { env.restarts++; if (env.installError) throw env.installError }
   })
   env.updater = updater
-  setupUpdater(() => win, async () => env.safe, {
+  setupUpdater(() => win, async () => { if (env.releasing) env.releasing(); return env.safe }, {
+    resume: window => { assert.equal(window, win); env.resumed++ },
     electron: {
       app: { isPackaged: true, getVersion: () => current },
       autoUpdater: updater,
@@ -120,4 +121,41 @@ test('a failed native update offers the installer and permits retry', async () =
   assert.equal(f.checks, 2)
   f.updater.emit('update-not-available')
   assert.equal(f.status.state, 'manual')
+})
+
+test('a restart that fails after the recorder was released reconnects it, once', async () => {
+  const failure = new Error('simulated install failure')
+  const ready = async () => {
+    const f = fixture()
+    f.safe = true
+    await f.start()
+    await f.accept()
+    f.updater.emit('update-downloaded')
+    f.install = () => f.ipc['update-install']({ sender: f.sender })
+    return f
+  }
+  // Reported later, as an event
+  const late = await ready()
+  assert.equal(await late.install(), true)
+  assert.equal(late.resumed, 0)
+  late.updater.emit('error', failure)
+  late.updater.emit('error', failure)
+  assert.equal(late.resumed, 1)
+  assert.equal(late.status.state, 'manual')
+  // Thrown straight away
+  const thrown = await ready()
+  thrown.installError = failure
+  assert.equal(await thrown.install(), false)
+  assert.equal(thrown.resumed, 1)
+  // While the recorder was still being released: no restart, and reconnect
+  const early = await ready()
+  early.releasing = () => early.updater.emit('error', failure)
+  assert.equal(await early.install(), false)
+  assert.deepEqual([early.restarts, early.resumed, early.status.state], [0, 1, 'manual'])
+  // Never released: nothing to reconnect
+  const busy = await ready()
+  busy.safe = false
+  busy.releasing = () => busy.updater.emit('error', failure)
+  assert.equal(await busy.install(), false)
+  assert.deepEqual([busy.resumed, busy.status.state], [0, 'manual'])
 })

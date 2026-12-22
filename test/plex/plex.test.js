@@ -114,3 +114,8 @@ test('downloads the original file with progress', () => withFake({}, async (serv
 test('a server that doesn\'t allow downloads says so', () => withFake({ downloadStatus: 403 }, async service => {
   await assert.rejects(service.download({ serverId: 'srv1', partKey: '/library/parts/99/123/file.flac', out: path.join(os.tmpdir(), 'x.flac') }), /hasn't allowed downloads/)
 }))
+
+test('a download that can\'t be written fails instead of crashing or waiting', { timeout: 3000 }, () => withFake({}, async service => {
+  const out = path.join(os.tmpdir(), 'pmd-no-such-folder', 'x.flac')
+  await assert.rejects(service.download({ serverId: 'srv1', partKey: '/library/parts/99/123/file.flac', out }), { code: 'ENOENT' })
+}))

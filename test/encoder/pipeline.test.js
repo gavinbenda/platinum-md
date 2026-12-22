@@ -56,7 +56,7 @@ const baseMocks = {
   '@/deviceIDs': {},
   '@/usb-device-monitor': {},
   '@electron/remote': {},
-  'electron-store': class Store { get (_key, fallback) { return fallback } }
+  'electron-store': class Store { get (_key, fallback) { return fallback } set () {} has () { return false } }
 }
 
 test('failed conversion reaches the transfer error handler', { timeout: 3000 }, async () => {
@@ -64,7 +64,7 @@ test('failed conversion reaches the transfer error handler', { timeout: 3000 }, 
     ...baseMocks,
     '@/common': { convertAudio: async () => { throw new Error('decoder failed') } }
   })
-  const state = { ...component.data(), dir: '/music/', conversionMode: 'LP2', fetchSource: component.methods.fetchSource }
+  const state = { ...component.data(), dir: '/music/', tempDirectory: os.tmpdir(), conversionMode: 'LP2', fetchSource: component.methods.fetchSource }
   assert.equal(state.atracEncoder, 'atrac-encoder')
   await assert.rejects(component.methods.convert.call(state, 'song.wav', { title: 'Song', artist: 'Artist' }), /decoder failed/)
 })
@@ -217,6 +217,7 @@ test('deleting a single disc track asks first, and cancelling deletes nothing', 
     fakeDevice.engine = { deleteTrack: async (from, to) => deleted.push([from, to]) }
     self.perform = component.methods.perform.bind(self)
     self.namedGroups = component.methods.namedGroups.bind(self)
+    self.checkTarget = component.methods.checkTarget.bind(self)
     self.deleteTracksKeepingGroups = component.methods.deleteTracksKeepingGroups.bind(self)
     await component.methods.deleteTrackSingle.call(self, 1)
     return { deleted, prompts }
@@ -241,7 +242,7 @@ test('a sent track is moved to the end of the target group and the group widened
     moveTrack: async (from, to) => calls.push(['move', from, to]),
     setGroups: async groups => calls.push(['groups', groups])
   }
-  await component.methods.placeInGroup.call({}, 'Side A')
+  await component.methods.placeInGroup.call({}, { title: 'Side A', nth: 0 })
   assert.deepEqual(calls, [['move', 4, 2], ['groups', [{ title: 'Side A', tracks: [0, 1, 2] }]]])
 })
 
@@ -261,6 +262,7 @@ test('deleting a group deletes its tracks highest-first and shifts the later gro
   }
   self.perform = component.methods.perform.bind(self)
   self.namedGroups = component.methods.namedGroups.bind(self)
+  self.checkTarget = component.methods.checkTarget.bind(self)
   self.deleteTracksKeepingGroups = component.methods.deleteTracksKeepingGroups.bind(self)
   await component.methods.deleteGroupWithTracks.call(self, 1)
   assert.deepEqual(calls, [
@@ -426,4 +428,157 @@ test('Hi-LP encoding errors identify the unsent track before USB upload', async 
     message: 'Could not encode “Song” as Hi-LP. This track was not sent. Unsupported PCM signal.'
   })
   assert.ok(!fs.readdirSync(temp).some(file => file.endsWith('.at3')))
+})
+
+// The file panel's methods on a plain object, with a recorder that accepts anything
+function filePanel (t, mocks = {}, extra = {}) {
+  const component = loadSource('src/renderer/components/LandingPage/DirectoryListing.vue', { ...baseMocks, '@/common': {}, ...mocks })
+  const panel = { ...component.data(), $set: (o, k, v) => { o[k] = v }, $bvModal: { msgBoxConfirm: async () => true, msgBoxOk: async () => {} } }
+  for (const [name, method] of Object.entries(component.methods)) panel[name] = method.bind(panel)
+  Object.defineProperty(panel, 'queue', { get: () => component.computed.queue.call(panel) })
+  const disc = fakeDevice.state.disc
+  t.after(() => { fakeDevice.state.disc = disc })
+  fakeDevice.state.disc = { info: { title: 'Mix' }, tracks: [], groups: [] }
+  return Object.assign(panel, extra)
+}
+
+test('clicking rows or changing settings mid-transfer does not change what is sent', async t => {
+  const settings = { conversionMode: 'LP2' }
+  const panel = filePanel(t, {
+    'electron-store': class { get (key, fallback) { return key in settings ? settings[key] : fallback } has (key) { return key in settings } }
+  })
+  const files = ['A', 'B', 'C'].map(title => ({ title, fileName: title + '.wav', time: 1 }))
+  Object.assign(panel, { files, selected: files.slice(), conversionMode: 'LP2', titleFormat: '%title%' })
+  const sent = []
+  panel.convert = async (_name, file) => {
+    const mode = panel.conversionMode
+    panel.toggleSelect(2, {})
+    settings.conversionMode = 'SP'
+    // What the config-update handler does
+    if (panel.uploading) panel.configChanged = true
+    else panel.readConfig()
+    return file.title + ' as ' + mode
+  }
+  panel.sendToPlayer = async (file, title) => sent.push([file, title, panel.conversionMode])
+  await panel.upload()
+  assert.deepEqual(sent, ['A', 'B', 'C'].map(x => [x + ' as LP2', x, 'LP2']))
+  assert.equal(panel.conversionMode, 'SP', 'the new setting applies afterwards')
+  assert.ok(files.every(file => file._transferred))
+})
+
+test('temporary files do not depend on the length of the title', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-long-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const panel = filePanel(t, { '@/common': { convertAudio: async (_source, dest) => fs.writeFileSync(dest, 'PCM') } },
+    { tempDirectory: temp, conversionMode: 'SP', fetchSource: async () => 'song.flac' })
+  const file = { title: '長'.repeat(200), artist: 'AC/DC' }
+  const outputs = [await panel.convert('song.flac', file), await panel.convert('song.flac', file)]
+  assert.ok(outputs.every(output => fs.existsSync(output)))
+  assert.notEqual(outputs[0], outputs[1])
+})
+
+test('switching to Plex during a folder scan stops the scan', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-scan-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  for (const name of ['1', '2', '3']) write(path.join(dir, name + '.wav'), { sampleRate: 44100, data: [new Float64Array(4410), new Float64Array(4410)] })
+  let watched = 0
+  const panel = filePanel(t, {}, { dir, watchFolders: () => { watched++ }, setAlbumArt () {} })
+  await panel.readDirectory()
+  assert.equal(panel.files.length, 3)
+  assert.equal(watched, 1)
+  const browsed = []
+  panel.browseTo = () => browsed.push(true)
+  const scan = panel.readDirectory()
+  while (!panel.files.length) await new Promise(resolve => setImmediate(resolve))
+  panel.openBrowser('plex')
+  panel.files = [{ title: 'From Plex' }]
+  await scan
+  assert.deepEqual(panel.files.map(file => file.title), ['From Plex'])
+  assert.equal(browsed.length, 1)
+  assert.equal(watched, 1, 'the folder is not watched again')
+})
+
+test('titles keep their slashes', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-slash-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'song.wav')
+  write(file, { sampleRate: 44100, data: [new Float64Array(4410), new Float64Array(4410)] })
+  const panel = filePanel(t, {
+    'music-metadata': { parseFile: async () => ({ common: { title: 'AC/DC/Live?', artist: 'A/B', track: {} }, format: {} }) }
+  })
+  const entry = await panel.readEntry(file)
+  assert.equal(entry.title, 'AC/DC/Live?')
+  assert.equal(entry.artist, 'A/B')
+})
+
+test('dialogs pass on the disc they asked about', async t => {
+  const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', { ...baseMocks, '@/common': {} })
+  const before = { info: { title: 'Mix' }, tracks: [{ no: 0, name: 'A' }], groups: [] }
+  const run = fakeDevice.run
+  t.after(() => { fakeDevice.run = run; fakeDevice.state.disc = null })
+  const asked = []
+  fakeDevice.run = async (label, _work, options) => asked.push([label, options.expectedDisc])
+  const panel = { ...component.data(), info: before.info, tracks: before.tracks, selected: before.tracks, logged: (_type, _details, work) => work() }
+  for (const name of ['perform', 'namedGroups', 'checkTarget', 'deleteTracksKeepingGroups', 'eraseDisc', 'deleteTrackSingle', 'deleteSelectedTracks']) panel[name] = component.methods[name].bind(panel)
+  // The disc is swapped while the dialog is open
+  panel.confirmAction = async () => { fakeDevice.state.disc = { info: { title: 'Precious' }, tracks: [] }; return true }
+  for (const action of ['eraseDisc', 'deleteTrackSingle', 'deleteSelectedTracks']) {
+    fakeDevice.state.disc = before
+    panel.selected = before.tracks
+    await panel[action](0)
+  }
+  assert.equal(asked.length, 3)
+  assert.ok(asked.every(([, disc]) => disc === before))
+})
+
+test('the transfer target follows its own group, not others with its name', async t => {
+  const component = loadSource('src/renderer/components/LandingPage/NetMdListing.vue', { ...baseMocks, '@/common': {} })
+  const disc = fakeDevice.state.disc
+  t.after(() => { fakeDevice.state.disc = disc })
+  const panel = {
+    ...component.data(),
+    groups: [{ name: 'New group', tracks: [{ id: 0 }] }, { name: '', tracks: [{ id: 1 }] }, { name: 'New group', tracks: [{ id: 2 }] }]
+  }
+  for (const [name, method] of Object.entries(component.methods)) panel[name] = method.bind(panel)
+  panel.perform = async () => true
+  panel.toggleTarget(2)
+  assert.deepEqual([0, 1, 2].map(panel.isTarget), [false, false, true])
+  // Saving the same name changes nothing; a new one is followed
+  panel.groupDraft = { index: 1 }
+  panel.groupNameDraft = 'New group'
+  await panel.confirmGroupName()
+  assert.equal(panel.isTarget(2), true)
+  panel.groupNameDraft = 'Live'
+  await panel.confirmGroupName()
+  assert.equal(JSON.stringify(panel.transferTarget), '{"title":"Live","nth":0}')
+  panel.setTarget({ title: 'New group', nth: 1 })
+  await panel.ungroupGroup(0)
+  assert.equal(panel.transferTarget, null)
+})
+
+test('disc renames write half- and full-width titles and keep the groups', async () => {
+  const raw = { half: '0;Old//1-2;Side A//', full: '０；古い／／１－２；音楽／／' }
+  const iface = {
+    netMd: { getDeviceName: () => 'Sony MZ-N910' },
+    getStatus: async () => {},
+    getDiscTitle: async full => full ? '古い' : 'Old',
+    _getDiscTitle: async full => full ? raw.full : raw.half,
+    setDiscTitle: async (title, full) => { raw[full ? 'full' : 'half'] = title }
+  }
+  const module = loadSource('src/renderer/netmd/engines/netmdJsEngine.js', {
+    'netmd-js': { ...require('netmd-js'), openNewDevice: async () => iface },
+    'netmd-js/dist/utils': require('netmd-js/dist/utils'),
+    '../../downloads': require('../../src/renderer/downloads'),
+    '../../groups': require('../../src/renderer/groups'),
+    '../../titles': require('../../src/renderer/titles'),
+    usb: { WebUSB: class {} }
+  })
+  const engine = module.createNetMdJsEngine()
+  await engine.renameDisc('宇多田 Hikaru')
+  assert.equal(raw.full, '０；宇多田　Ｈｉｋａｒｕ／／１－２；音楽／／')
+  assert.match(raw.half, /Hikaru\/\/1-2;Side A\/\/$/)
+  await engine.renameDisc('It’s “Live”')
+  assert.equal(raw.half, '0;It\'s "Live"//1-2;Side A//')
+  assert.equal(raw.full, '１－２；音楽／／')
+  await engine.disconnect() // or its idle timer keeps the test running
 })

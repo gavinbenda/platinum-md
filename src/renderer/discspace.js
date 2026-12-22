@@ -8,17 +8,22 @@ const PER_TRACK_SECONDS = 0.25
 
 // tracks: [{ seconds }] in transfer order; freeSeconds: SP time left on the disc.
 // Returns { needed, available, fit, overflow } with needed/available in the
-// chosen mode's playing time, and fit/overflow as indices into tracks.
+// chosen mode's playing time, and fit/overflow as indices into tracks. A track
+// that's too long is left out; shorter ones after it can still fit.
 function planFit (tracks, freeSeconds, mode = 'SP') {
   const factor = MODE_FACTOR[mode] || 1
   const available = Math.max(0, freeSeconds) * factor
   let needed = 0
+  let used = 0
   const fit = []
   const overflow = []
   tracks.forEach((track, i) => {
-    needed += (track.seconds || 0) + PER_TRACK_SECONDS
-    if (needed <= available) fit.push(i)
-    else overflow.push(i)
+    const length = (track.seconds || 0) + PER_TRACK_SECONDS
+    needed += length
+    if (used + length <= available) {
+      used += length
+      fit.push(i)
+    } else overflow.push(i)
   })
   return { needed, available, fit, overflow }
 }

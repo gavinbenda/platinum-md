@@ -54,7 +54,7 @@
           </div>
         </button>
         <button v-else @click="upload" :disabled="isBusy || browsing || files.length === 0"
-                :title="isBusy ? 'Device busy' : (files.length && !browsing ? 'Transfer ' + (selected.length || 'all ' + files.length) + ((selected.length || files.length) === 1 ? ' track' : ' tracks') + (transferTarget ? ' into the group &quot;' + transferTarget + '&quot;' : ' to the disc') : 'Nothing to transfer')"
+                :title="isBusy ? 'Device busy' : (files.length && !browsing ? 'Transfer ' + (selected.length || 'all ' + files.length) + ((selected.length || files.length) === 1 ? ' track' : ' tracks') + (transferTarget ? ' into the group &quot;' + transferTarget.title + '&quot;' : ' to the disc') : 'Nothing to transfer')"
                 aria-label="Transfer selected tracks"
                 class="relative h-9 w-12 flex items-center justify-center group overflow-hidden skew-x-[-12deg] border transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 :class="isBusy ? 'bg-slate-900 border-cyan-500/20 text-cyan-700' : 'bg-transparent border-white/80 text-white enabled:hover:bg-white enabled:hover:border-white enabled:hover:text-black enabled:hover:shadow-[0_0_25px_rgba(34,211,238,0.5)]'">
@@ -254,7 +254,7 @@ import { atrac3TrackFrames, savedLpEncoder, supportsGaplessLp } from '@/gapless'
 import { history } from '@/history'
 import { planFit } from '@/discspace'
 import { formatTrackTitle, suggestedDiscName } from '@/titles'
-import { insertIntoGroup } from '@/groups'
+import { findGroup, insertIntoGroup } from '@/groups'
 import { SOURCES, fetchTrack } from '@/sources'
 import os from 'os'
 import path from 'path'
@@ -268,6 +268,7 @@ const { ipcRenderer } = require('electron')
 const { DiscFormat, createWavHeader } = require('netmd-js')
 const Store = require('electron-store')
 const store = new Store()
+let tempFiles = 0
 export default {
   directives: {
     // Closes the source menu when clicking anywhere else
@@ -315,11 +316,19 @@ export default {
       browserIcons: { server: 'fa-server', library: 'fa-book', artist: 'fa-user', album: 'fa-compact-disc' },
       cdLookupEnabled: true,
       dropIndex: null,
-      // The disc group transfers go into, chosen in the disc panel (its title), or null
+      // The disc group transfers go into, chosen in the disc panel, as a
+      // groupRef() (src/renderer/groups.js), or null
       transferTarget: null,
       // SP time left on the connected MD, or null (no disc, or Hi-MD)
       discFreeSeconds: null,
       selected: [],
+      // The tracks in the current transfer, fixed when it starts
+      sending: [],
+      // Settings changed during a transfer; read when it ends
+      configChanged: false,
+      // Goes up each time the list is replaced (another folder, CD or source),
+      // so files still being read for the old one aren't added
+      listId: 0,
       processing: 0,
       config: {},
       conversionMode: 'SP',
@@ -386,7 +395,10 @@ export default {
     })
     bus.$on('config-update', () => {
       console.log('config-update recieved.')
-      this.readConfig()
+      // A transfer keeps the settings it started with: a new mode between
+      // converting a track and sending it would record noise
+      if (this.uploading) this.configChanged = true
+      else this.readConfig()
     })
     bus.$on('netmd-status', (data) => {
       if ('eventType' in data) {
@@ -541,6 +553,8 @@ export default {
       return this.readDirectory()
     },
     readDirectory: async function () {
+      const list = ++this.listId
+      const current = () => this.listId === list
       this.cd = null
       this.browser = null
       this.files = []
@@ -548,41 +562,49 @@ export default {
       this.manualOrder = false
       this.extraFolders = []
       this.setAlbumArt(null)
+      const folder = this.dir
       let names = []
       try {
-        names = await fs.readdir(this.dir)
+        names = await fs.readdir(folder)
       } catch (error) {
         console.log(error)
         return
       }
+      if (!current()) return
       bus.$emit('netmd-status', { isBusy: true })
       try {
-        this.useFolderCover(this.dir, names)
-        for (const name of names) await this.addFile(path.join(this.dir, name))
+        this.useFolderCover(folder, names)
+        for (const name of names) {
+          if (!current()) return
+          await this.addFile(path.join(folder, name), false, current)
+        }
       } finally {
-        bus.$emit('netmd-status', { isBusy: false })
+        // Another folder being read by now is still busy
+        if (current() || this.cd || this.browser) bus.$emit('netmd-status', { isBusy: false })
       }
-      this.watchFolders()
+      if (current()) this.watchFolders()
     },
     // Read one audio file's tags and add it to the list; returns the entry, or
-    // null for anything that isn't audio (or is already listed)
-    addFile: async function (filePath, append = false) {
+    // null for anything that isn't audio (or is already listed), or if the list
+    // it was for has been replaced (current() is false)
+    addFile: async function (filePath, append = false, current = () => true) {
       if (this.files.some(file => file.path === filePath)) return null
-      const entry = await this.readEntry(filePath)
-      if (!entry || this.files.some(file => file.path === filePath)) return null
+      const entry = await this.readEntry(filePath, current)
+      if (!entry || !current() || this.files.some(file => file.path === filePath)) return null
       // Additions to an existing list, or to one reordered by hand, go on the end
       if (append || this.manualOrder) this.files.push(entry)
       else this.insertSorted(entry)
       return entry
     },
     // A list entry for one audio file (tags, length, format), or null
-    readEntry: async function (filePath) {
+    readEntry: async function (filePath, current = () => true) {
       try {
         const stat = fs.statSync(filePath)
         if (!stat.isFile()) return null
         const fileTypeInfo = await fileType.fromBuffer(readChunk.sync(filePath, 0, 4100))
         if (fileTypeInfo == null) return null
         const metadata = await mm.parseFile(filePath, { native: true })
+        if (!current()) return null
         this.useEmbeddedCover(metadata.common.picture)
         const baseName = path.basename(filePath)
         let title = (metadata.common.title !== undefined) ? metadata.common.title : (this.sonicStageNosStrip === true) ? path.parse(baseName).name.replace(/^\d\d\d-/, '') : path.parse(baseName).name
@@ -592,13 +614,8 @@ export default {
         const codec = (metadata.format.codec !== undefined) ? metadata.format.codec.replace(/^MPEG [12] Layer 3$/, 'MP3') : ''
         const trackNo = (metadata.common.track.no !== undefined) ? metadata.common.track.no : ''
         const time = (metadata.format.duration !== undefined) ? metadata.format.duration : 0
-        if (os.platform() === 'win32') {
-          artist = (artist !== null) ? artist.substring(0, 255).replace(/[<>:"/\\|?*]/g, '_') : ''
-          title = (title !== null) ? title.substring(0, 255).replace(/[<>:"/\\|?*]/g, '_') : ''
-        } else {
-          artist = (artist !== null) ? artist.substring(0, 255).replace('/', '_') : ''
-          title = (title !== null) ? title.substring(0, 255).replace('/', '_') : ''
-        }
+        artist = (artist !== null) ? artist.substring(0, 255) : ''
+        title = (title !== null) ? title.substring(0, 255) : ''
         const entry = {
           path: filePath,
           fileName: baseName,
@@ -631,7 +648,7 @@ export default {
     // marks are kept; nothing is removed mid-transfer.
     watchFolders: function () {
       this.unwatchFolders()
-      if (this.cd) return
+      if (this.cd || this.browser) return
       const folders = [...new Set([this.dir, ...this.extraFolders].filter(Boolean))]
       this.folderWatchers = folders.map(folder => {
         try {
@@ -660,7 +677,9 @@ export default {
       }, 700)
     },
     syncPath: async function (folder, filePath) {
-      if (this.cd) return
+      if (this.cd || this.browser) return
+      const list = this.listId
+      const current = () => this.listId === list
       let stat = null
       try { stat = fs.statSync(filePath) } catch (error) {}
       const existing = this.files.find(file => file.path === filePath)
@@ -675,13 +694,13 @@ export default {
       }
       if (!existing) {
         // Files in the opened folder go in sorted order; others on the end
-        await this.addFile(filePath, folder !== this.dir)
+        await this.addFile(filePath, folder !== this.dir, current)
         return
       }
       // Changed since it was read (still copying, or re-tagged): refresh the
       // details, keeping anything edited by hand and its transfer state
       if (stat.size !== existing._size || stat.mtimeMs !== existing._mtime) {
-        const fresh = await this.readEntry(filePath)
+        const fresh = await this.readEntry(filePath, current)
         if (!fresh) return
         const edited = existing._edited || {}
         for (const [key, value] of Object.entries(fresh)) {
@@ -696,26 +715,30 @@ export default {
       if (!paths.length || this.uploading) return
       bus.$emit('netmd-status', { isBusy: true })
       const added = []
+      const list = this.listId
+      const current = () => this.listId === list
       const append = this.files.length > 0
       try {
         for (const item of paths) {
+          if (!current()) return
           let stat
           try { stat = fs.statSync(item) } catch (error) { continue }
           if (stat.isDirectory()) {
             const names = (await fs.readdir(item)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
             if (!this.files.length && !this.dir) this.useFolderCover(item, names)
             for (const name of names) {
-              const entry = await this.addFile(path.join(item, name), append)
+              const entry = await this.addFile(path.join(item, name), append, current)
               if (entry) added.push(entry)
             }
           } else {
-            const entry = await this.addFile(item, append)
+            const entry = await this.addFile(item, append, current)
             if (entry) added.push(entry)
           }
         }
       } finally {
         bus.$emit('netmd-status', { isBusy: false })
       }
+      if (!current()) return
       const folders = new Set(added.map(entry => path.dirname(entry.path) + path.sep))
       for (const folder of folders) if (folder !== this.dir && !this.extraFolders.includes(folder)) this.extraFolders.push(folder)
       if (added.length) this.selected = this.files.filter(file => added.includes(file) || this.selected.includes(file))
@@ -773,6 +796,8 @@ export default {
       } catch (error) {
         this.cdDiscs = []
       }
+      // A transfer started meanwhile: leave the list alone
+      if (this.uploading) return
       this.cdSeen = this.cdDiscs.map(disc => disc.discId)
       // A CD just went in (not one there at startup): show it, unless busy
       const inserted = known && this.cdDiscs.find(disc => !known.includes(disc.discId))
@@ -784,6 +809,7 @@ export default {
       if (this.cd && !this.cdDiscs.some(disc => disc.discId === this.cd.disc.discId)) this.readDirectory()
     },
     openCd: async function (disc) {
+      this.listId++
       this.browser = null
       this.unwatchFolders()
       this.files = []
@@ -880,6 +906,7 @@ export default {
     // fallBack: when it can't be reached, show the folder instead (restoring
     // the last source at startup: a server that's gone shouldn't greet you)
     openBrowser: function (id, { fallBack = false } = {}) {
+      this.listId++
       this.cd = null
       this.unwatchFolders()
       this.setAlbumArt(null)
@@ -899,6 +926,7 @@ export default {
         browser.trail = result.trail
         browser.fallBack = false
         if (result.tracks) {
+          this.listId++
           browser.items = null
           this.files = result.tracks
           this.selected = []
@@ -995,56 +1023,58 @@ export default {
       if (!batch) return
       this.batch = batch
       this.expectedDisc = expectedDisc
+      // What's being sent, whatever is selected from here on
+      const queue = this.selected.slice()
+      this.sending = queue
       this.uploading = true
       this.stopRequested = false
       let sent = 0
-      bus.$emit('transfer-start', { total: this.selected.length })
+      bus.$emit('transfer-start', { total: queue.length })
       bus.$emit('netmd-status', { isBusy: true, progress: 'Preparing transfer', progressPercent: 0 })
       // Gapless LP2/LP4: encode the whole selection as one stream first, then
       // send the pieces with the selected streaming encoder
       const gaplessLp = this.mode === 'md' && ['LP2', 'LP4'].includes(this.conversionMode) &&
-        this.gaplessSP === true && supportsGaplessLp(this.atracEncoder) && this.selected.length > 1
+        this.gaplessSP === true && supportsGaplessLp(this.atracEncoder) && queue.length > 1
       let prepared = null
       let encodingFailure = null
       let offerName = false
       try {
         this.tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-'))
         if (spAlbum) {
-          await this.sendSpAlbum(this.selected.slice())
-          sent = this.selected.length
+          await this.sendSpAlbum(queue)
+          sent = queue.length
         } else if (gaplessLp) {
-          prepared = await this.prepareGaplessLp(this.selected, this.conversionMode)
+          prepared = await this.prepareGaplessLp(queue, this.conversionMode)
         }
-        for (let i = sent, len = this.selected.length; i < len; i++) {
+        for (let i = sent, len = queue.length; i < len; i++) {
           if (this.stopRequested || this.batch.stopped) break
           console.log('Processing track: ' + i)
+          const file = queue[i]
           this.processing = i + 1
           // Track transferring index for inline progress
-          this.transferringIndex = this.files.indexOf(this.selected[i])
-          this.$set(this.selected[i], '_failed', null)
-          const fileName = this.selected[i].fileName
+          this.transferringIndex = this.files.indexOf(file)
+          this.$set(file, '_failed', null)
+          const fileName = file.fileName
           const startedAt = Date.now()
           const historyMode = this.mode === 'himd' ? this.himdUploadFormat : this.conversionMode
-          let trackTitle = this.selected[i].title || fileName
+          let trackTitle = file.title || fileName
           try {
-            trackTitle = await this.sendOne(i, fileName, prepared && prepared[i])
+            trackTitle = await this.sendOne(file, fileName, prepared && prepared[i])
             if (trackTitle === null) break // stopped before this one reached the disc
             this.expectedDisc = device.state.disc
             sent++
             history().record('transfer', { title: trackTitle, file: fileName, mode: historyMode, ok: true, seconds: (Date.now() - startedAt) / 1000 })
           } catch (error) {
             history().record('transfer', { title: trackTitle, file: fileName, mode: historyMode, ok: false, error: (error && error.message) || String(error) })
-            this.$set(this.selected[i], '_failed', (error && error.message) || 'Failed')
+            this.$set(file, '_failed', (error && error.message) || 'Failed')
             throw error
           }
           // Mark as transferred
-          if (this.selected[i]) {
-            this.selected[i]._transferred = true
-          }
+          file._transferred = true
         }
         if (this.stopRequested || this.batch.stopped) {
-          history().record('stopped', { sent, total: this.selected.length })
-          bus.$emit('netmd-status', { eventType: 'transfer-completed', progress: `Stopped: ${sent} of ${this.selected.length} sent` })
+          history().record('stopped', { sent, total: queue.length })
+          bus.$emit('netmd-status', { eventType: 'transfer-completed', progress: `Stopped: ${sent} of ${queue.length} sent` })
         } else {
           bus.$emit('netmd-status', { eventType: 'transfer-completed', progress: 'Transfer complete' })
           offerName = sent > 0
@@ -1052,7 +1082,7 @@ export default {
       } catch (error) {
         const errorMessage = (error && error.message) ? error.message : String(error)
         if (error.himdEncoding) {
-          encodingFailure = errorMessage + ' Completed ' + sent + ' of ' + this.selected.length + ' tracks. Resume with the failed track to avoid duplicates.'
+          encodingFailure = errorMessage + ' Completed ' + sent + ' of ' + queue.length + ' tracks. Resume with the failed track to avoid duplicates.'
         }
         console.error('Transfer failed:', error)
         bus.$emit('netmd-status', { eventType: 'transfer-error', progress: 'Transfer failed', error: errorMessage })
@@ -1061,6 +1091,9 @@ export default {
         this.tempDirectory = null
         if (folder) await fs.remove(folder).catch(error => console.warn('Transfer cleanup failed:', error.message))
         this.uploading = false
+        this.sending = []
+        // Settings changed while sending apply from the next transfer
+        if (this.configChanged) this.readConfig()
         this.stopRequested = false
         this.transferringIndex = -1
         this.batch = null
@@ -1070,7 +1103,7 @@ export default {
       if (encodingFailure) {
         await this.$bvModal.msgBoxOk(encodingFailure, { title: 'Transfer stopped', centered: true, okTitle: 'OK' })
       }
-      if (offerName && !batch.stopped) await this.offerDiscName(this.selected.filter(file => file._transferred))
+      if (offerName && !batch.stopped) await this.offerDiscName(queue.filter(file => file._transferred))
     },
     // An untitled disc that just got one album: offer "Artist - Album" as its name
     offerDiscName: async function (sent) {
@@ -1086,7 +1119,7 @@ export default {
       })
       if (!ok) return
       try {
-        await device.run('Naming the disc', engine => engine.renameDisc(name))
+        await device.run('Naming the disc', engine => engine.renameDisc(name), { expectedDisc: disc })
         history().record('rename-disc', { title: name, ok: true })
       } catch (error) {
         history().record('rename-disc', { title: name, ok: false, error: (error && error.message) || String(error) })
@@ -1172,13 +1205,15 @@ export default {
     // after the target group's last track, and widen that group to include it
     // (later groups shift down one). Runs inside the transfer, so it can't
     // overlap the next track being sent.
-    placeInGroup: async function (title) {
+    placeInGroup: async function (ref) {
+      const title = ref.title
       bus.$emit('netmd-status', { progress: `Adding to "${title}"` })
       // The listing was just re-read after the transfer, so it has the new track
       const disc = device.state.disc
       if (!disc) return
       const named = (disc.groups || []).filter(group => group.name).map(group => ({ title: group.name, tracks: group.tracks.map(track => track.id) }))
-      const target = named.find(group => group.title === title)
+      const index = findGroup(named, ref)
+      const target = named[index]
       if (!target || !target.tracks.length) {
         console.warn('Transfer target group is gone:', title)
         return
@@ -1188,12 +1223,12 @@ export default {
       await device.run(`Adding to "${title}"`, async engine => {
         if (!engine.setGroups) return
         if (newTrack !== position) await engine.moveTrack(newTrack, position)
-        await engine.setGroups(insertIntoGroup(named, title, position))
-      })
+        await engine.setGroups(insertIntoGroup(named, index, position))
+      }, { expectedDisc: disc })
     },
     // Waiting its turn in the current transfer
     isQueued: function (file) {
-      return this.uploading && !file._transferred && this.selected.includes(file) && this.files.indexOf(file) !== this.transferringIndex
+      return this.uploading && !file._transferred && this.sending.includes(file) && this.files.indexOf(file) !== this.transferringIndex
     },
     // "FLAC · 912k", "MP3 · 320k", "CD"
     qualityLabel: function (file) {
@@ -1206,9 +1241,9 @@ export default {
       return formatTrackTitle(this.titleFormat, file)
     },
     // Convert and send one selected file; returns the title it was sent as
-    sendOne: async function (i, fileName, preparedFile) {
-      const finalFile = preparedFile || await this.convert(fileName, this.selected[i])
-      const trackTitle = this.formatTitle(this.selected[i])
+    sendOne: async function (file, fileName, preparedFile) {
+      const finalFile = preparedFile || await this.convert(fileName, file)
+      const trackTitle = this.formatTitle(file)
       console.log('Title: ' + trackTitle)
       console.log('Conversion Complete: ' + finalFile)
       // Converting can take a while; honour Stop before anything is written
@@ -1222,11 +1257,11 @@ export default {
       console.log(filePath)
       const sourceFile = filePath
       const fileExtension = '.' + sourceFile.split('.').pop()
-      const destFile = this.tempDirectory + path.sep + fileName.replace(fileExtension, '.raw.wav')
-      // Titles can contain slashes (AC/DC); keep them out of the temp file name
-      // eslint-disable-next-line no-control-regex
-      const safeName = (selectedFile.title + ' - ' + selectedFile.artist).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      let finalFile = this.tempDirectory + path.sep + safeName + '.wav'
+      // Numbered, not named after the track: titles can hold slashes (AC/DC)
+      // or be longer than a file name may be
+      const tempName = 'track-' + (++tempFiles)
+      const destFile = path.join(this.tempDirectory, tempName + '.raw.wav')
+      let finalFile = path.join(this.tempDirectory, tempName + '.wav')
       // Hi-MD has its own upload format setting; MD uses conversionMode.
       // SP and PCM both produce a plain 44.1kHz/16-bit WAV; LP2/LP4 produce
       // WAV-wrapped ATRAC3, which both engines unwrap before upload.
@@ -1238,7 +1273,7 @@ export default {
       } else if (targetFormat === 'Hi-SP' || targetFormat === 'Hi-LP') {
         await convertAudio(sourceFile, destFile)
         bus.$emit('netmd-status', { progress: 'Encoding ' + targetFormat + ' (' + (targetFormat === 'Hi-LP' ? 64 : 256) + ' kbps)', progressPercent: 0 })
-        finalFile = path.join(this.tempDirectory, safeName + '.at3')
+        finalFile = path.join(this.tempDirectory, tempName + '.at3')
         const wav = fs.readFileSync(destFile)
         let encoded
         try {
@@ -1254,7 +1289,7 @@ export default {
         // netmd-js only creates WAV headers for 132/66. Keep the 304-byte frames intact.
         await convertAudio(sourceFile, destFile)
         bus.$emit('netmd-status', { progress: 'Encoding LP2 (105 kbps)', progressPercent: 0 })
-        finalFile = path.join(this.tempDirectory, safeName + '.105.raw')
+        finalFile = path.join(this.tempDirectory, tempName + '.105.raw')
         fs.writeFileSync(finalFile, await encodeAtrac3(fs.readFileSync(destFile), targetFormat, 'atrac-encoder'))
       } else if (targetFormat === 'LP2' || targetFormat === 'LP4') {
         // Decode to stereo 44.1kHz/16-bit WAV, encode with the selected
@@ -1269,7 +1304,7 @@ export default {
         const header = Buffer.from(createWavHeader(discFormat, rawAtrac3.length))
         fs.writeFileSync(finalFile, Buffer.concat([header, rawAtrac3]))
       } else {
-        finalFile = this.tempDirectory + path.sep + fileName.replace(fileExtension, '.mp3')
+        finalFile = path.join(this.tempDirectory, tempName + '.mp3')
         if (fileExtension.toLowerCase() === '.mp3') {
           await stripID3(sourceFile, finalFile)
         } else {
@@ -1294,7 +1329,7 @@ export default {
       await device.run('Sending "' + trackTitle + '"', (engine, tick) => engine.sendTrack(file, trackTitle, (progressPercent) => {
         tick()
         bus.$emit('netmd-status', { progress: 'Transferring: ' + trackTitle, progressPercent })
-        bus.$emit('transfer-progress', { index: Math.max(0, this.processing - 1), total: this.selected.length, percent: parseInt(progressPercent) || 0 })
+        bus.$emit('transfer-progress', { index: Math.max(0, this.processing - 1), total: this.sending.length, percent: parseInt(progressPercent) || 0 })
       }, format, { fasterSp: store.get('fasterSp', false) === true, expectedId: this.expectedDisc.info.discId }), { kind: 'transfer', expectedDisc: this.expectedDisc })
       bus.$emit('netmd-status', { progress: 'Idle' })
     },
@@ -1328,6 +1363,7 @@ export default {
       if (step && next) this.startFileEdit(next, field)
     },
     readConfig: function () {
+      this.configChanged = false
       this.atracEncoder = savedLpEncoder(store.get('atracEncoder', 'atrac-encoder'))
       this.gaplessSpAlbum = store.get('gaplessSpAlbum', false) === true
       this.gaplessSP = store.get('gaplessSP', false)

@@ -40,3 +40,9 @@ test('standard MD retains SP time units and unknown capacity stays blank', () =>
     { percent: 25, freeText: '1:00:00 free' })
   assert.deepStrictEqual(storageMeter({}), { percent: null, freeText: '' })
 })
+
+test('a track that is too long does not stop shorter ones fitting', () => {
+  const plan = planFit([{ seconds: 900 }, { seconds: 200 }, { seconds: 300 }], 600, 'SP')
+  assert.deepStrictEqual(plan.fit, [1, 2])
+  assert.deepStrictEqual(plan.overflow, [0])
+})

@@ -29,7 +29,7 @@ async function transfer (t, files, settings, { added, format, names = [] }) {
 
 // Rename a track; the list must match what a fresh read of the disc shows
 async function renameTrack (t, no, title) {
-  await t.page((h, no, title) => { h.disc.renameTrackId = no; h.disc.renameTrackName = title; return h.disc.renameTrack() }, no, title)
+  await t.page((h, no, title) => { h.disc.renameTrackId = no; h.disc.renameTrackDisc = h.state.disc; h.disc.renameTrackName = title; return h.disc.renameTrack() }, no, title)
   const listed = await t.page((h, no) => h.tracks[no].name, no)
   const onDisc = await t.page(async (h, no) => (await h.readDisc()).tracks[no].name, no)
   t.expect(listed === onDisc, `the list shows "${listed}" but the disc has "${onDisc}"`)
@@ -368,11 +368,11 @@ const md = [
     title: 'A transfer with the group as target lands inside it',
     needs: ['md'],
     async run (t) {
-      await t.page(h => h.disc.toggleTarget('Group B'))
+      await t.page(h => h.disc.toggleTarget(h.disc.groups.findIndex(g => g.name === 'Group B')))
       try {
         await transfer(t, [t.fixtures.wav], { conversionMode: 'SP', gaplessSP: false }, { added: 1 })
       } finally {
-        await t.page(h => { if (h.disc.transferTarget) h.disc.toggleTarget(h.disc.transferTarget) })
+        await t.page(h => { h.disc.setTarget(null) })
       }
       const groups = await t.page(h => h.groups)
       t.expect(groups[0] && groups[0].tracks.join() === '0,1,2', JSON.stringify(groups))
@@ -394,7 +394,7 @@ const md = [
     needs: ['md'],
     async run (t) {
       const last = (await count(t)) - 1
-      await t.page((h, last) => h.disc.moveWithGroups(last, 3, 'Group B'), last)
+      await t.page((h, last) => h.disc.moveWithGroups(last, 3, h.disc.namedIndex(h.disc.groups.findIndex(g => g.name === 'Group B'))), last)
       const groups = await t.page(h => h.groups)
       t.expect(groups[0] && groups[0].tracks.join() === '0,1,2,3', JSON.stringify(groups))
     }
@@ -574,7 +574,7 @@ const md = [
       const before = await t.page(h => h.tracks[0].name)
       const r = await t.page(async h => {
         // A rename: refused by the orchestrator, popup instead of an error box
-        h.disc.renameTrackId = 0
+        h.disc.renameTrackId = 0; h.disc.renameTrackDisc = h.state.disc
         h.disc.renameTrackName = 'Should not happen'
         await h.disc.renameTrack()
         await h.sleep(600)

@@ -46,7 +46,9 @@ let rendererConfig = {
     renderer: path.join(__dirname, '../src/renderer/main.js')
   },
   externals: [
-    ...Object.keys(dependencies || {}).filter(d => !whiteListedModules.includes(d))
+    ...Object.keys(dependencies || {}).filter(d => !whiteListedModules.includes(d)),
+    // The title sanitisers aren't exported from netmd-js's main module; share its copy
+    'netmd-js/dist/utils'
   ],
   module: {
     rules: [

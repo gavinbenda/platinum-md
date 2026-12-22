@@ -568,3 +568,102 @@ test('Spotlight delays Direct USB without another authorization or a forced unmo
   assert.strictEqual(options.authorized, 1)
   assert.deepStrictEqual(rec.calls, ['read'])
 })
+
+test('an answer to a question about one disc never applies to another', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec)
+  await device.start()
+  // The dialog opens for "Mix"; the disc is swapped and noticed before the answer
+  const expectedDisc = device.state.disc
+  rec.disc = { title: 'Precious', tracks: ['A', 'B', 'C'] }
+  await device.checkDisc()
+  assert.strictEqual(device.state.disc.info.title, 'Precious')
+  await assert.rejects(device.run('Erasing the disc', () => assert.fail('erased the wrong disc'), { expectedDisc }), /nothing was done/)
+})
+
+test('a rename finishing meanwhile does not count as another disc', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec)
+  await device.start()
+  const expectedDisc = device.state.disc
+  await device.run('Renaming track 1', e => e.renameTrack(0, 'Uno'), {
+    patch: disc => ({ ...disc, tracks: disc.tracks.map(t => t.no === 0 ? { ...t, name: 'Uno' } : t) })
+  })
+  await device.run('Renaming track 2', e => e.renameTrack(1, 'Dos'), { expectedDisc })
+  assert.strictEqual(rec.disc.tracks[1], 'Dos')
+  // That one re-read the disc, so track numbers can no longer be relied on
+  await assert.rejects(device.run('Renaming track 3', () => assert.fail('ran'), { expectedDisc }), /changed/)
+})
+
+test('an edit just after a swap waits for the new disc instead of getting stuck', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec)
+  await device.start()
+  rec.disc = { title: 'New', tracks: ['X'] }
+  rec.loadingReads = 1
+  await assert.rejects(device.run('Renaming track 1', () => assert.fail('ran')), /has changed, so nothing was done/)
+  assert.strictEqual(device.state.status, STATUS.READY)
+  assert.strictEqual(device.state.activity, 'Waiting for the disc to load')
+  await device.checkDisc()
+  assert.strictEqual(device.state.disc.info.title, 'New')
+  // A read that fails outright is an error, which Try again clears
+  rec.disc = { title: 'Newer', tracks: ['Y'] }
+  rec.failReads = 1
+  await assert.rejects(device.run('Renaming track 1', () => assert.fail('ran')), /has changed/)
+  assert.strictEqual(device.state.status, STATUS.ERROR)
+  await device.rescan()
+  assert.strictEqual(device.state.disc.info.title, 'Newer')
+})
+
+test('a transfer that worked is not failed by the re-read after it', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec, { busyRetry: 2, busyChecks: 4 })
+  await device.start()
+  const send = () => device.run('Sending', async () => { rec.disc.tracks.push('Sent'); return 'sent' }, { kind: 'transfer' })
+  rec.loadingReads = 2
+  assert.strictEqual(await send(), 'sent')
+  assert.strictEqual(device.state.status, STATUS.READY)
+  assert.strictEqual(device.state.disc.tracks.length, 4)
+  // Even one that never settles: the track is on the disc, the state has the error
+  rec.loadingReads = 99
+  assert.strictEqual(await send(), 'sent')
+  assert.strictEqual(device.state.status, STATUS.ERROR)
+  assert.match(device.state.error, /keeps refusing/)
+})
+
+test('changing the connection settings while an operation hangs still reconnects', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec)
+  await device.start()
+  const stuck = device.run('Renaming track 1', never, { guard: false })
+  await wait(5)
+  const switching = device.reconfigure(rec.engine)
+  await assert.rejects(stuck, /took too long/)
+  await switching
+  assert.strictEqual(rec.abandoned, 1, 'the stuck connection was dropped')
+  assert.strictEqual(device.state.status, STATUS.READY)
+})
+
+test('settings can be changed when the old connection never lets go', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec, { release: 20 })
+  await device.start()
+  await device.reconfigure({ disconnect: never, abandon () { rec.abandoned++ } })
+  assert.strictEqual(rec.abandoned, 1)
+  assert.strictEqual(device.state.status, STATUS.READY)
+})
+
+test('an operation timing out after the recorder was unplugged changes nothing', async () => {
+  const rec = fakeRecorder()
+  const { device } = make(rec)
+  await device.start()
+  const stuck = device.run('Renaming track 1', never, { guard: false })
+  await wait(5)
+  rec.plugged = false
+  await device.usbChanged()
+  await assert.rejects(stuck, /took too long/)
+  assert.strictEqual(device.state.status, STATUS.ABSENT)
+  rec.plugged = true
+  await device.usbChanged()
+  assert.strictEqual(device.state.status, STATUS.READY)
+})
