@@ -113,6 +113,4 @@ macOS and Linux. The Windows version is cross-compiled on Linux with `scripts/bu
 
 Run `npm test` for the encoder and transfer regression tests, `npm run lint`,
 and `npm run test:encoder:electron` for an Electron IPC smoke test (no device needed).
-The old `npm run unit` Karma suite still contains a boilerplate welcome-page test
-and needs migration to the current Webpack/Electron stack; it is not the default test command.
 See [encoder provenance and update instructions](resources/atrac-encoder/README.md).

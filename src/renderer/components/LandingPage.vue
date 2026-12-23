@@ -514,7 +514,6 @@
   const homedir = require('os').homedir()
   const Store = require('electron-store')
   const store = new Store()
-  const fixPath = require('fix-path')
   export default {
     name: 'landing-page',
     components: { DirectoryListing, NetMdListing, ControlBar, ConnectionStrip, ModeLogo, SettingOption, HistoryPanel, DiscLockedModal },
@@ -850,7 +849,6 @@
         }
       })
       // run a sanity check on first start
-      fixPath()
       this.runTroubleshooter()
       bus.$on('show-troubleshooter', (data) => {
         this.showSettingsModal(5)

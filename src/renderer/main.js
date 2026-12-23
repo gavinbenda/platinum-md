@@ -1,6 +1,5 @@
 import './electron-remote-compat'
 import Vue from 'vue'
-import axios from 'axios'
 
 import App from './App'
 import router from './router'
@@ -27,7 +26,6 @@ Vue.use(BootstrapVue)
 /* eslint-disable no-unused-vars */
 Vue.use(Clipboard)
 
-Vue.http = Vue.prototype.$http = axios
 Vue.config.productionTip = false
 
 // register global filter
