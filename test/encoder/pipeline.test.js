@@ -331,7 +331,7 @@ test('SP album uses one normal-speed send and applies marks only after success',
 })
 
 // Exercise the Electron utility through its message port with real MDTrack framing.
-function simulatedRecorder (compatible, fail = false) {
+function simulatedRecorder (compatible, fail = false, { status = async () => ({ state: 'ready' }), acquire = async () => {}, timer = setTimeout } = {}) {
   const netmd = require('netmd-js')
   const log = []
   const manager = {
@@ -354,10 +354,14 @@ function simulatedRecorder (compatible, fail = false) {
       openNewDevice: async () => ({
         factory: async () => ({}),
         netMd: { getDeviceName: () => 'Sony MZ-N910', device: { close () {}, releaseInterface () {} } },
-        release () {},
-        terminate () {}
+        async release () {},
+        async terminate () {},
+        getPlaybackStatus2: async () => Uint8Array.from([0x12, 0x34]),
+        sessionKeyForget: async () => { throw new Error('no session') },
+        acquire,
+        disableNewTrackProtection: async () => log.push('prepare')
       }),
-      prepareDownload: async () => log.push('prepare'),
+      getDeviceStatus: status,
       MDSession: class {
         async init () {}
         async downloadTrack (track, progress, format) {
@@ -377,6 +381,8 @@ function simulatedRecorder (compatible, fail = false) {
     require: Object.assign(name => mocks[name] || require(name), { resolve: require.resolve }),
     process: { parentPort },
     Buffer,
+    setTimeout: timer,
+    clearTimeout,
     console
   })
   return async (file, conversionMode) => {
@@ -408,6 +414,80 @@ test('mono sends mixed big-endian PCM, checks support and cleans up after errors
   for (const mode of ['SP Mono', 'LP2 105']) {
     assert.equal(baseMocks['@/discspace'].planFit([], 4800, mode).available, 9600)
   }
+})
+
+test('preparing an upload allows for decks without acquire, and never waits forever', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmd-prepare-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'input.raw')
+  fs.writeFileSync(file, Buffer.alloc(304))
+  const { NetMDNotImplemented, NetMDRejected } = require('netmd-js/dist/netmd-shared-objects')
+  const send = options => simulatedRecorder(true, false, options)(file, 'LP2 105')
+  const refuse = error => async () => { throw error }
+
+  assert.equal((await send({ acquire: refuse(new NetMDNotImplemented('Not implemented')) })).at(-1), 'upload-done')
+  assert.deepEqual(await send({ acquire: refuse(new NetMDRejected('Rejected')) }), ['Rejected'], 'a refusal still stops the upload')
+
+  // The 60 s limit, sped up
+  const timer = (fn, ms) => setTimeout(fn, ms / 1000)
+  let polls = 0
+  assert.equal((await send({ timer, status: async () => ({ state: ++polls < 3 ? 'unknown' : 'ready' }) })).at(-1), 'upload-done')
+  const stuck = await send({ timer, status: async () => ({ state: 'unknown' }) })
+  assert.equal(stuck.length, 1)
+  assert.match(stuck[0], /didn't get ready to record \(its status: unknown 1234\)/)
+  assert.match((await send({ timer, status: () => new Promise(() => {}) }))[0], /its status: no answer/)
+})
+
+test('a model missing from netmd-js\'s name is added when plugged in', () => {
+  const { identifyDevice, displayName } = loadSource('src/renderer/deviceIDs.js', {})
+  assert.equal(identifyDevice(0x054c, 0xca).name, 'Sony MZ-NE410/N420D/NF520D')
+  assert.equal(identifyDevice(0x054c, 0xc7).name, 'Sony MZ-N910')
+  assert.equal(displayName('Sony MZ-N910'), 'Sony MZ-N910')
+})
+
+test('a disc with neither used nor free space is not ready, not full', async () => {
+  const netmd = require('netmd-js')
+  const warnings = []
+  let left = 0
+  class Iface {
+    constructor () { this.netMd = { getDeviceName: () => 'Sony MZ-NE410/NF520D', device: { async releaseInterface () {}, async close () {} } } }
+    async sendQuery () { return Uint8Array.from([0xab]).buffer }
+    async getDiscCapacity () { await this.sendQuery(Uint8Array.from([0x18]).buffer) }
+    async getStatus () {}
+    async terminate () {}
+    async _getDiscTitle () { return '' }
+  }
+  const iface = new Iface()
+  const { createNetMdJsEngine } = loadSource('src/renderer/netmd/engines/netmdJsEngine.js', {
+    'netmd-js': {
+      ...netmd,
+      openNewDevice: async () => iface,
+      getDeviceStatus: async () => ({ discPresent: true }),
+      listContent: async () => ({ title: '', fullWidthTitle: '', used: 0, left, groups: [] })
+    },
+    '../../deviceIDs': loadSource('src/renderer/deviceIDs.js', {}),
+    '../../downloads': require('../../src/renderer/downloads'),
+    '../../groups': require('../../src/renderer/groups'),
+    '../../titles': require('../../src/renderer/titles'),
+    usb: { WebUSB: class {} }
+  })
+  const engine = createNetMdJsEngine()
+  const warn = console.warn
+  console.warn = text => warnings.push(text)
+  try {
+    const zero = await engine.readDisc()
+    assert.equal(zero.busy, true)
+    assert.match(zero.reason, /no used or free space/)
+  } finally {
+    console.warn = warn
+  }
+  assert.match(warnings[0], /18 -> ab/)
+  assert.ok(!Object.hasOwn(iface, 'sendQuery'), 'the logging is taken off again')
+  left = 80 * 60 * 512
+  const blank = await engine.readDisc()
+  assert.equal(blank.info.availableTime, '01:20:00+000')
+  assert.equal(blank.deviceName, 'Sony MZ-NE410/N420D/NF520D')
+  await engine.disconnect()
 })
 
 test('Hi-LP encoding errors identify the unsent track before USB upload', async t => {
@@ -568,6 +648,7 @@ test('disc renames write half- and full-width titles and keep the groups', async
   const module = loadSource('src/renderer/netmd/engines/netmdJsEngine.js', {
     'netmd-js': { ...require('netmd-js'), openNewDevice: async () => iface },
     'netmd-js/dist/utils': require('netmd-js/dist/utils'),
+    '../../deviceIDs': loadSource('src/renderer/deviceIDs.js', {}),
     '../../downloads': require('../../src/renderer/downloads'),
     '../../groups': require('../../src/renderer/groups'),
     '../../titles': require('../../src/renderer/titles'),

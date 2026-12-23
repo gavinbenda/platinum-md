@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { displayName } from '../../deviceIDs'
 
 const {
   DevicesIds,
@@ -442,6 +443,32 @@ function formatForDownloadedTrack (format) {
   }
 }
 
+const toHex = data => Buffer.from(data).toString('hex')
+
+// The recorder's raw answers to the capacity query. netmd-js ignores a refused
+// "open" command before it, so this shows whether that's what went wrong.
+async function rawCapacity (iface) {
+  const answers = []
+  iface.sendQuery = async function (query, ...rest) {
+    try {
+      const reply = await Object.getPrototypeOf(iface).sendQuery.call(iface, query, ...rest)
+      answers.push(toHex(query) + ' -> ' + toHex(reply))
+      return reply
+    } catch (error) {
+      answers.push(toHex(query) + ' -> ' + error.message)
+      throw error
+    }
+  }
+  try {
+    await iface.getDiscCapacity()
+  } catch (error) {
+    // Already in the answers
+  } finally {
+    delete iface.sendQuery
+  }
+  return answers.join('\n')
+}
+
 export function createNetMdJsEngine () {
   const engine = {
     id: 'netmd-js',
@@ -449,7 +476,7 @@ export function createNetMdJsEngine () {
     disconnect: () => enqueueDeviceOp(() => releaseDevice()),
     async readDisc () {
       return withDevice(async (iface) => {
-        const deviceName = iface.netMd.getDeviceName()
+        const deviceName = displayName(iface.netMd.getDeviceName())
         const status = await getDeviceStatus(iface)
         if (!status.discPresent) return { noDisc: true, deviceName: deviceName || 'NetMD Device' }
         let disc
@@ -464,6 +491,13 @@ export function createNetMdJsEngine () {
           await writeGroups(iface, await salvageGroups(iface))
           disc = await listContent(iface)
           repairedGroups = true
+        }
+
+        // No disc has neither used nor free space: some recorders (the
+        // MDS-JE780 deck family) answer with zeros before they're ready
+        if (!disc.used && !disc.left) {
+          console.warn('netmd-js: no used or free space reported. Raw answers:\n' + await rawCapacity(iface))
+          return { busy: true, reason: 'The recorder reports no used or free space on this disc. Take the disc out and put it back in, then try again.' }
         }
 
         // netmd-js getDiscTitle() returns empty for discs without the '0;' group

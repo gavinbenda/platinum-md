@@ -69,6 +69,15 @@ export const sharpPids = {
   0x9014: 'Sharp IM-DR80/DR420/DR580 or Kenwood DMC-S9NET'
 }
 
+// Names shown instead of netmd-js's, where a model sharing the USB ID is missing
+// from its name. Only for display: feature checks use netmd-js's own name.
+const CORRECTED_NAMES = {
+  'Sony MZ-NE410/NF520D': 'Sony MZ-NE410/N420D/NF520D'
+}
+export function displayName (name) {
+  return CORRECTED_NAMES[name] || name
+}
+
 // Which recorder is this USB device? NetMD models come from netmd-js's own
 // table (about 70 Sony, Sharp, Panasonic, Aiwa and Kenwood units), so anything
 // the engine can talk to is also auto-detected when it's plugged in. Hi-MD
@@ -87,7 +96,7 @@ export function identifyDevice (vendorId, productId) {
     }
   }
   const known = netmdDevices.find(device => device.vendorId === vendorId && device.deviceId === productId)
-  if (known) return { mode: 'md', name: known.name }
+  if (known) return { mode: 'md', name: displayName(known.name) }
   // Older entries kept for anything netmd-js doesn't list
   if (vendorId === sonyVid && productId in sonyMDPids) return { mode: 'md', name: sonyMDPids[productId] }
   if (vendorId === sharpVid && productId in sharpPids) return { mode: 'md', name: sharpPids[productId] }

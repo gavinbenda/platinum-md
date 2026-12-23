@@ -70,10 +70,11 @@ class LockedError extends Error {
   }
 }
 
-// The recorder refused to answer, as it does while a disc is loading
+// The recorder refused to answer, as it does while a disc is loading, or
+// answered with placeholder data (the engine's `reason` says so)
 class BusyError extends Error {
-  constructor () {
-    super('The recorder keeps refusing commands. Is the disc loading properly?')
+  constructor (reason) {
+    super(reason || 'The recorder keeps refusing commands. Is the disc loading properly?')
     this.name = 'BusyError'
   }
 }
@@ -191,7 +192,7 @@ function createOrchestrator (deps) {
     const engine = deps.engine(volume)
     const result = await ask(engine, label, limits.read, () => engine.readDisc())
     if (gen !== generation) return
-    if (result.busy) throw new BusyError()
+    if (result.busy) throw new BusyError(result.reason)
     if (result.repairedGroups) record('groups', { summary: 'Fixed groups that pointed past the end of the disc', ok: true })
     signature = result.signature || null
     if (result.noDisc) {
@@ -315,6 +316,7 @@ function createOrchestrator (deps) {
           await sleep(match.mode === 'himd' ? limits.settleHiMd : limits.settle)
         }
         if (gen !== generation) return
+        let refused = 0
         for (let attempt = 1; attempt <= limits.connectAttempts; attempt++) {
           if (gen !== generation) return
           set({ attempt })
@@ -333,6 +335,14 @@ function createOrchestrator (deps) {
             if (mounted && /ENOENT|ENODEV|ENXIO/.test(message(error))) {
               volume = null
               return retry('Waiting for the Hi-MD drive to remount…')
+            }
+            // Still loading the disc: not a failed attempt, wait as after an operation
+            if (error instanceof BusyError) {
+              if (++refused >= limits.busyChecks) return failed(error)
+              set({ activity: WAITING })
+              await sleep(limits.busyRetry)
+              attempt--
+              continue
             }
             if (attempt === limits.connectAttempts || direct || /Cancelled: Direct USB/.test(message(error))) return failed(error)
             await sleep(limits.connectRetryGap)
