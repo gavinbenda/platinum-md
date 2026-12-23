@@ -8,5 +8,5 @@ Run `./build-standalone-worker.sh` in the platinum-atrac-himd checkout.
 Copy `worker.js` and `platinum-himd.wasm` together from
 `encoder/target/standalone-worker/` into this directory. Run
 `npm run test:encoder` to compare the standalone output with the Sony
-impulse file digests. These tests cover specific inputs. Hardware playback
-and longer music transfers need separate checks.
+impulse file digests. These tests cover specific inputs. Playback has
+also been checked on a real player.
