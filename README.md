@@ -20,7 +20,7 @@ Hi-MD recorders.
 
 Download the Apple silicon or Intel DMG from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases). Open the DMG, drag Platinum-MD into Applications and launch it from there.
 
-Versions through 2.0.0-alpha.3 can only link to a release. Install the first release with the new updater manually. After that, signed Mac releases check for updates at launch and every six hours. Choose **Update** to download the offered version, or **Later** to dismiss it without downloading. Choose **Restart & Update** to apply it immediately once recorder activity finishes. Once downloaded, the update also installs on normal quit.
+The app checks for updates at launch and every six hours. Choose **Update** to download the offered version, or **Later** to dismiss it without downloading. Choose **Restart & Update** to apply it immediately once recorder activity finishes. Once downloaded, the update also installs on normal quit.
 
 Use **Settings → Help & updates** to turn off scheduled checks, check manually or accept a previously dismissed update. Stable builds skip prereleases. If a compatible update archive is missing, the app offers the installer instead.
 
@@ -36,7 +36,7 @@ For NetMD, use [Zadig](https://zadig.akeo.ie/) to install WinUSB for the NetMD d
 
 ##### Linux
 
-Download the x64 AppImage or DEB from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases). Install the first version with Linux update support manually.
+Download the x64 AppImage or DEB from [GitHub Releases](https://github.com/gavinbenda/platinum-md/releases).
 
 Platinum-MD asks before downloading a new version. **Later** skips the download. **Update** downloads and verifies the package. After recorder activity finishes, choose **Restart & Update** to install it. Closing the app without installing discards the staged Linux download.
 
