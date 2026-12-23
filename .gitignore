@@ -1,6 +1,5 @@
 .DS_Store
 dist/electron/*
-dist/web/*
 build/*
 !build/icons
 !build/entitlements.mac.plist

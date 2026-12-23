@@ -14,23 +14,16 @@ const { findHiMdVolume, isHiMdRoot } = require('../himd-volume')
 const Store = require('electron-store')
 const store = new Store()
 
-// The linux-minidisc engine (netmdcli) is no longer offered: its bundled macOS
-// binary is Intel-only and it lacks what the orchestrator relies on (disc
-// checks, abandoning a stuck command, groups). Anyone who chose it moves to
-// netmd-js. The engine's code stays in netmd/engines.
-if (store.get('mdEngine') === 'linux-minidisc') store.set('mdEngine', 'netmd-js')
-
 function engineSettings () {
   return {
     mode: store.get('mode', 'md'),
-    mdEngine: store.get('mdEngine', 'netmd-js'),
     himdPath: store.get('himdPath', ''),
     himdAccessMode: store.get('himdAccessMode', 'filesystem')
   }
 }
 
 let settings = engineSettings()
-const engineFor = (s, volume) => getEngine(s.mode, s.mdEngine, volume || s.himdPath, s.himdAccessMode)
+const engineFor = (s, volume) => getEngine(s.mode, volume || s.himdPath, s.himdAccessMode)
 
 // Known recorders on USB right now
 function recorders () {
@@ -120,9 +113,8 @@ function start () {
     if (JSON.stringify(next) === JSON.stringify(settings)) return
     const previous = engineFor(settings)
     const sameMode = settings.mode === next.mode
-    const unchanged = next.mode === 'md'
-      ? next.mdEngine === settings.mdEngine
-      : next.himdAccessMode === settings.himdAccessMode && (next.himdAccessMode === 'direct' || next.himdPath === settings.himdPath)
+    const unchanged = next.mode === 'md' ||
+      (next.himdAccessMode === settings.himdAccessMode && (next.himdAccessMode === 'direct' || next.himdPath === settings.himdPath))
     settings = next
     if (sameMode && unchanged) return
     device.reconfigure(previous)

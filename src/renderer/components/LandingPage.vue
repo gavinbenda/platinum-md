@@ -545,7 +545,6 @@
         useSonicStageNos: true,
         rh1: false,
         mode: 'md',
-        mdEngine: 'netmd-js',
         downloadFormat: 'WAV',
         downloadDir: homedir + '/pmd-music/',
         himdPath: '/Volumes/NO NAME/',
@@ -580,17 +579,6 @@
           { key: 'productId', sortable: true },
           { key: 'mdType', sortable: true }
         ],
-        requiredPackages: [
-          { name: 'brew', installed: '' },
-          { name: 'libid3tag', installed: '' },
-          { name: 'libtag', installed: '' },
-          { name: 'glib', installed: '' },
-          { name: 'libusb', installed: '' },
-          { name: 'libusb-compat', installed: '' },
-          { name: 'libgcrypt', installed: '' },
-          { name: 'json-c', installed: '' }
-        ],
-        packageError: false,
         osPlatform: '',
         stripCorner: 'square',
         settingsTabIndex: 0,
@@ -634,8 +622,7 @@
               { name: 'himd-js', by: 'asivery', what: 'Reads and writes Hi-MD discs, including MP3, ATRAC and PCM uploads.', license: 'GPL-2.0', url: 'https://github.com/asivery/himd-js' },
               { name: 'node-mass-storage', by: 'asivery', what: 'Direct USB access to Hi-MD recorders.', license: 'GPL-2.0', url: 'https://github.com/asivery/node-mass-storage' },
               { name: 'nufatfs', by: 'asivery', what: 'The FAT filesystem used on Hi-MD discs.', license: 'GPL-2.0', url: 'https://github.com/asivery/nufatfs' },
-              { name: 'netmd-exploits', by: 'asivery', what: 'Downloads from recorders that can\'t normally send tracks, through their service mode.', license: 'GPL-2.0', url: 'https://github.com/asivery/netmd-exploits' },
-              { name: 'linux-minidisc', by: 'the linux-minidisc project', what: 'netmdcli, used by the optional Linux-Minidisc engine.', license: 'GPL-2.0', url: 'https://github.com/linux-minidisc/linux-minidisc' }
+              { name: 'netmd-exploits', by: 'asivery', what: 'Downloads from recorders that can\'t normally send tracks, through their service mode.', license: 'GPL-2.0', url: 'https://github.com/asivery/netmd-exploits' }
             ]
           },
           {
@@ -848,11 +835,6 @@
           }
         }
       })
-      // run a sanity check on first start
-      this.runTroubleshooter()
-      bus.$on('show-troubleshooter', (data) => {
-        this.showSettingsModal(5)
-      })
       bus.$on('use-mounted-drive', () => {
         if (this.mode === 'himd') this.himdAccessMode = 'filesystem'
       })
@@ -911,11 +893,9 @@
         this.$refs['settings-modal'].show()
         this.settingsTabIndex = tabIndex
         this.findUSBDevices()
-        this.runTroubleshooter()
       },
       saveSettings: function () {
         store.set('mode', this.mode)
-        store.set('mdEngine', this.mdEngine)
         store.set('conversionMode', this.conversionMode)
         store.set('atracEncoder', this.atracEncoder)
         store.set('gaplessSpAlbum', this.gaplessSpAlbum)
@@ -995,9 +975,6 @@
         }
         if (store.has('mode')) {
           this.mode = store.get('mode')
-        }
-        if (store.has('mdEngine')) {
-          this.mdEngine = store.get('mdEngine')
         }
         if (store.has('himdPath')) {
           this.himdPath = store.get('himdPath')
@@ -1110,75 +1087,6 @@
       closeSettings: function () {
         this.$refs['settings-modal'].hide()
       },
-      runTroubleshooter: function () {
-        // Only the legacy linux-minidisc engine needs Homebrew libraries; the
-        // default netmd-js engine and the WASM encoders need nothing installed.
-        if (this.mdEngine !== 'linux-minidisc') {
-          this.packageError = false
-          bus.$emit('package-error', false)
-          return
-        }
-        if (os.platform() === 'darwin') {
-          let depCheck
-          this.packageError = false
-          bus.$emit('package-error', false)
-          for (const dependancy of this.requiredPackages) {
-            console.log('Checking: ' + dependancy.name)
-            if (dependancy.name === 'brew') {
-              depCheck = require('child_process').exec('which brew')
-              depCheck.stdout.on('data', data => {
-                if (data.toString() === '' || data.toString().includes('brew not found')) {
-                  console.log('Did not find: ' + dependancy.name)
-                  dependancy.installed = '!! Not Found'
-                  this.packageError = true
-                  bus.$emit('package-error', true)
-                } else {
-                  dependancy.installed = 'Installed'
-                }
-              })
-            } else {
-              depCheck = require('child_process').exec('brew list ' + dependancy.name + ' | grep "No such keg"')
-              depCheck.stderr.on('data', data => {
-                console.log('stderr: ' + data.toString())
-                dependancy.installed = '!! Not Found'
-                this.packageError = true
-                bus.$emit('package-error', true)
-              })
-              depCheck.on('exit', function () {
-                if (dependancy.installed === '') {
-                  dependancy.installed = 'Installed'
-                }
-              })
-            }
-          }
-        }
-        if (os.platform() === 'win32') {
-          // TODO: check which USB driver is installed
-        }
-      },
-      installPackages: function () {
-        let command
-        if (this.requiredPackages[0].installed === '!! Not Found') {
-          command = [
-            'osascript -e \'tell application "Terminal" to activate\'',
-            /* eslint-disable-next-line */
-            `-e 'tell application "Terminal" to do script "/bin/bash -c \\"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\\" && brew install --force pkg-config qt5 mad libid3tag libtag glib libusb libusb-compat libgcrypt ffmpeg json-c"'`
-          ].join(' ')
-        } else {
-          command = [
-            'osascript -e \'tell application "Terminal" to activate\'',
-            /* eslint-disable-next-line */
-           `-e 'tell application "Terminal" to do script "brew install --force pkg-config qt5 mad libid3tag libtag glib libusb libusb-compat libgcrypt ffmpeg json-c"'`
-          ].join(' ')
-        }
-        const child = require('child_process').exec(command, (error, stdout, stderr) => {
-          if (error) {
-            console.error(error)
-            alert('Unable to open Terminal window, see dev console for error.')
-          }
-        })
-        child.on('exit', (code) => console.log('Open terminal exit'))
-      },
       openExternalLink: function (link) {
         shell.openExternal(link)
       }
@@ -1234,11 +1142,6 @@
       },
       fasterSp: function () {
         this.saveSettings()
-      },
-      mdEngine: function () {
-        this.saveSettings()
-        this.runTroubleshooter()
-        bus.$emit('config-update')
       }
     }
   }

@@ -1,9 +1,8 @@
 # WASM atracdenc build
 
 Builds the alternative WebAssembly ATRAC3 encoder selectable in Settings → MD Options.
-The default is now kai-h/atrac-encoder (see `resources/atrac-encoder/README.md`).
-This alternative replaces the
-old native `atracdenc` binary (which was per-arch, needed Rosetta on Apple Silicon,
+The default is Platinum-ATRAC (see `resources/atrac-encoder/README.md`).
+This alternative replaces the old native `atracdenc` binary (which was per-arch, needed Rosetta on Apple Silicon,
 and dynamically linked Homebrew libsndfile).
 
 ## Build
