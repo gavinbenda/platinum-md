@@ -24,7 +24,7 @@ function fakeRecorder () {
     async readDisc () {
       rec.calls.push('read')
       if (rec.hang) return never()
-      if (rec.loadingReads > 0) { rec.loadingReads--; return { busy: true } }
+      if (rec.loadingReads > 0) { rec.loadingReads--; return { busy: true, reason: rec.reason } }
       if (rec.failReads > 0) { rec.failReads--; throw new Error('Bad reply') }
       if (!rec.disc) return { noDisc: true, deviceName: 'Sony MZ-RH1' }
       return {
@@ -305,6 +305,23 @@ test('a disc taken out and refused while reading is waited for too', async () =>
   await device.checkDisc()
   assert.strictEqual(device.state.status, STATUS.NO_DISC)
   assert.strictEqual(device.state.activity, '')
+})
+
+test('plugging in waits for a disc that is still loading, then says why it gave up', async () => {
+  const rec = fakeRecorder()
+  rec.loadingReads = 5
+  const { device, records } = make(rec, { busyRetry: 2, busyChecks: 8 })
+  await device.start()
+  assert.strictEqual(device.state.status, STATUS.READY, 'more refusals than connection attempts')
+  assert.strictEqual(device.state.activity, '')
+  assert.ok(!records.some(r => r.type === 'error'))
+  rec.loadingReads = 99
+  rec.reason = 'No used or free space'
+  rec.calls.length = 0
+  await device.start()
+  assert.strictEqual(device.state.status, STATUS.ERROR)
+  assert.strictEqual(device.state.error, 'No used or free space')
+  assert.strictEqual(rec.calls.length, 8)
 })
 
 test('closing waits for the current operation, then releases the recorder', async () => {

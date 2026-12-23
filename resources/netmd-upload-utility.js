@@ -9,8 +9,8 @@ const {
   MDSession,
   MDTrack,
   Wireformat,
-  openNewDevice,
-  prepareDownload
+  getDeviceStatus,
+  openNewDevice
 } = require('netmd-js')
 const { makeGetAsyncPacketIteratorOnWorkerThread } = require('netmd-js/dist/node-encrypt-worker')
 
@@ -157,6 +157,71 @@ async function enableMonoSp (iface) {
   return () => manager.unload(api.MonoSPUpload)
 }
 
+// Less than the app's own limit on a silent transfer (90 s), so its error,
+// which says what the recorder was doing, is the one shown
+const READY_TIMEOUT_MS = 60000
+const RELEASE_TIMEOUT_MS = 5000
+
+// netmd-js waits for a reply forever; give up after `ms`
+function withLimit (work, ms, onLimit) {
+  let timer
+  const limit = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(onLimit())), ms)
+  })
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer))
+}
+
+async function waitUntilReady (iface) {
+  let last = 'no answer'
+  let stopped = false
+  const poll = async () => {
+    while (!stopped) {
+      const { state } = await getDeviceStatus(iface)
+      if (state === 'ready' || state === 'discBlank') return
+      let raw = ''
+      try {
+        raw = ' ' + Buffer.from(await iface.getPlaybackStatus2()).toString('hex')
+      } catch (error) {
+        // The state's name will have to do
+      }
+      if (state + raw !== last) console.info('[utility] waiting for the recorder:', state + raw)
+      last = state + raw
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  }
+  try {
+    await withLimit(poll(), READY_TIMEOUT_MS, () => 'The recorder didn\'t get ready to record (its status: ' + last + ').')
+  } finally {
+    stopped = true
+  }
+}
+
+const notImplemented = error => !!error && !!error.constructor && error.constructor.name === 'NetMDNotImplemented'
+
+// netmd-js's prepareDownload(), except that its wait for the recorder has no
+// limit, and it fails on recorders without the "acquire" command (reported for
+// the MDS-JE780), which can record without it.
+async function prepareRecorder (iface) {
+  await waitUntilReady(iface)
+  try {
+    await iface.sessionKeyForget()
+    await iface.leaveSecureSession()
+  } catch (error) {
+    // No session was open
+  }
+  try {
+    await iface.acquire()
+  } catch (error) {
+    if (!notImplemented(error)) throw error
+    console.info('[utility] this recorder has no acquire command; continuing')
+  }
+  try {
+    await iface.disableNewTrackProtection(1)
+  } catch (error) {
+    // Not supported on every recorder
+  }
+}
+
 async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMode, fasterSp, spAlbum }) {
   console.info('[utility] upload start', { id, trackTitle, conversionMode })
   const fileBuffer = fs.readFileSync(file)
@@ -211,9 +276,9 @@ async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMo
     const disableMono = mono ? await enableMonoSp(iface) : null
     const disableFasterSp = fasterSp && (conversionMode || 'SP') === 'SP' ? await enableFasterSp(iface) : null
     try {
-      console.info('[utility] prepareDownload start')
-      await prepareDownload(iface)
-      console.info('[utility] prepareDownload done')
+      console.info('[utility] prepare start')
+      await prepareRecorder(iface)
+      console.info('[utility] prepare done')
       const session = new MDSession(iface)
       console.info('[utility] session init start')
       await session.init()
@@ -256,12 +321,12 @@ async function uploadTrack ({ id, file, trackTitle, fullWidthTitle, conversionMo
     }
     if (iface) {
       try {
-        await iface.release()
+        await withLimit(iface.release(), RELEASE_TIMEOUT_MS, () => 'No answer')
       } catch (error) {
         // best effort
       }
       try {
-        await iface.terminate()
+        await withLimit(iface.terminate(), RELEASE_TIMEOUT_MS, () => 'No answer')
       } catch (error) {
         // best effort
       }
