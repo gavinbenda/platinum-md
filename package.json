@@ -153,7 +153,7 @@
     "himd-js": "^0.2.15",
     "koffi": "2.16.4",
     "multicast-dns": "7.2.5",
-    "music-metadata": "^7.14.0",
+    "music-metadata": "^11.16.0",
     "netmd-exploits": "0.5.12",
     "netmd-js": "^4.4.1",
     "read-chunk": "^3.2.0",
