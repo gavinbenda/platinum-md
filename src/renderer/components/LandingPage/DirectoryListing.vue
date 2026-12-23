@@ -244,6 +244,8 @@
 </template>
 
 <script>
+import { fileTypeFromBuffer } from 'file-type'
+import { parseFile } from 'music-metadata'
 import bus from '@/bus'
 import { beginBatch } from '@/device/batch'
 import { encodeAtrac3, encodeAtrac3Stream, encodeHiMdAtrac3plus } from '@/atracdenc'
@@ -260,8 +262,6 @@ import os from 'os'
 import path from 'path'
 const fs = require('fs-extra')
 const readChunk = require('read-chunk')
-const fileType = require('file-type')
-const mm = require('music-metadata')
 const remote = require('@electron/remote')
 const { ipcRenderer } = require('electron')
 // createWavHeader builds the standard ATRAC3 WAV header; DiscFormat selects LP2/LP4.
@@ -601,9 +601,9 @@ export default {
       try {
         const stat = fs.statSync(filePath)
         if (!stat.isFile()) return null
-        const fileTypeInfo = await fileType.fromBuffer(readChunk.sync(filePath, 0, 4100))
+        const fileTypeInfo = await fileTypeFromBuffer(readChunk.sync(filePath, 0, 4100))
         if (fileTypeInfo == null) return null
-        const metadata = await mm.parseFile(filePath, { native: true })
+        const metadata = await parseFile(filePath)
         if (!current()) return null
         this.useEmbeddedCover(metadata.common.picture)
         const baseName = path.basename(filePath)
