@@ -3,8 +3,8 @@
 ## Platinum-ATRAC
 
 The default LP2/LP4 and gapless workers use the independent Rust encoder
-compiled to standalone WebAssembly. In the atrac-clean checkout run
-`./build-wasm.sh` with Node and the Rust wasm32-unknown-unknown target.
+compiled to standalone WebAssembly. In a [platinum-atrac](https://github.com/gavinbenda/platinum-atrac)
+checkout run `./build-wasm.sh` with Node and the Rust wasm32-unknown-unknown target.
 Copy `encoder/wasm/target/platinum/platinum-atrac.wasm` here along with
 the Node wrapper from ATRACTool-Reloaded/wasm/platinum-atrac. The raw
 NetMD transfer uses the complete track, ignoring embedded game loop points.

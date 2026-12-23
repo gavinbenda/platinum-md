@@ -6,10 +6,6 @@
       <b-form-input v-model="renameTrackName" placeholder="Track Name"></b-form-input>
     </b-modal>
 
-    <b-modal @ok="renameDisc" ref="rename-disc" title="Rename Disc">
-      <b-form-input v-model="info.title" placeholder="Disc Name"></b-form-input>
-    </b-modal>
-
     <b-modal @ok="confirmGroupName" @shown="$refs.groupNameInput && $refs.groupNameInput.focus()" ref="group-name" :title="groupDraft && groupDraft.index !== undefined ? 'Rename group' : 'Group tracks'" ok-title="Save" cancel-title="Cancel">
       <b-form-input ref="groupNameInput" v-model="groupNameDraft" placeholder="Group name" @keydown.enter.native="$refs['group-name'].hide('ok')"></b-form-input>
     </b-modal>
@@ -24,17 +20,7 @@
     <!-- Overlay states -->
     <div v-if="showOverlay" class="absolute inset-0 z-20 flex items-center justify-center bg-[#04060c]/80">
       <div class="flex flex-col items-center text-center px-6">
-        <!-- Package error -->
-        <div v-if="packageError">
-          <i class="fas fa-exclamation-triangle text-4xl text-amber-400 mb-4"></i>
-          <p class="text-sm text-slate-300 font-bold mb-1">Installation Not Complete</p>
-          <p class="text-[11px] text-slate-500 mb-4">Further dependencies are required.</p>
-          <button @click="showHelp" class="px-4 py-2 text-[10px] tracking-wider rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/30 transition-colors">
-            <i class="fas fa-sync-alt mr-1"></i> RUN TROUBLESHOOTER
-          </button>
-        </div>
-
-        <div v-else class="max-w-sm">
+        <div class="max-w-sm">
           <!-- Opening the recorder and reading the disc -->
           <div v-if="status === 'connecting'">
             <img src="~@/assets/minidisc-large.png" alt="" class="w-32 h-32 mx-auto mb-4 object-contain animate-pulse drop-shadow-[0_0_14px_rgba(34,211,238,0.45)]">
@@ -149,9 +135,9 @@
       <!-- One list for grouped and plain discs. Rows match the file panel's
            exactly (57px, same column widths) so the two sides line up. -->
       <template v-for="row in displayRows">
-        <div v-if="row.kind === 'group'" :key="row.key" @click="row.name && canTarget ? toggleTarget(row.gIdx) : toggleGroup(row.gIdx)" role="button"
+        <div v-if="row.kind === 'group'" :key="row.key" @click="row.name ? toggleTarget(row.gIdx) : toggleGroup(row.gIdx)" role="button"
              @dragover="groupDragOver(row, $event)" @drop="trackDrop($event)"
-             :title="row.name && canTarget ? (isTarget(row.gIdx) ? 'Click to stop transferring into this group' : 'Click to transfer new tracks into this group') : ''"
+             :title="row.name ? (isTarget(row.gIdx) ? 'Click to stop transferring into this group' : 'Click to transfer new tracks into this group') : ''"
              class="group/grp relative w-full h-[57px] box-border flex items-center border-b text-left transition-colors cursor-pointer"
              :class="[isTarget(row.gIdx) ? 'border-red-400/60 bg-red-500/[0.14] shadow-[inset_3px_0_0_#ef4444]' : 'border-red-500/10 bg-red-500/[0.03] hover:bg-red-500/[0.07]', dropAt && dropAt.kind === 'group' && dropAt.gIdx === row.gIdx ? 'outline outline-2 outline-red-500 -outline-offset-2' : '']">
           <span class="w-14 shrink-0 flex justify-center" @click.stop="toggleGroup(row.gIdx)" title="Show or hide the tracks">
@@ -310,8 +296,6 @@ export default {
       progress: 'Idle',
       mode: 'md',
       directUsb: false,
-      mdEngine: 'netmd-js',
-      packageError: false,
       isEditingDisc: false,
       menuOpen: false,
       // In-place track renaming: the track being edited (0-based) and its text
@@ -362,7 +346,7 @@ export default {
       const noneSelected = this.selected.length === 0
       return [
         { label: 'Rename disc', icon: 'fa-pencil-alt', action: 'startDiscEdit', disabled: !connected },
-        { label: 'Group selected tracks', icon: 'fa-folder-plus', action: 'groupSelected', disabled: !connected || noneSelected || this.isBusy || this.mdEngine === 'linux-minidisc' },
+        { label: 'Group selected tracks', icon: 'fa-folder-plus', action: 'groupSelected', disabled: !connected || noneSelected || this.isBusy },
         { label: 'Export track list', icon: 'fa-file-export', action: 'openExport', disabled: !connected || this.tracks.length === 0 },
         { label: 'Import titles', icon: 'fa-file-import', action: 'openImport', disabled: !connected || this.tracks.length === 0 || this.isBusy },
         { label: 'Download selected', icon: 'fa-download', action: 'downloadTracks', disabled: !connected || !this.download || noneSelected || this.isBusy },
@@ -401,11 +385,7 @@ export default {
     // Reordering by drag: not mid-operation, and with groups only when the
     // engine can rewrite them
     canDragTracks () {
-      return !this.isBusy && this.tracks.length > 1 && (this.canTarget || !this.hasNamedGroups)
-    },
-    // Picking a transfer target needs an engine that can write groups
-    canTarget () {
-      return this.mode === 'himd' || this.mdEngine === 'netmd-js'
+      return !this.isBusy && this.tracks.length > 1
     },
     hasNamedGroups () {
       return this.groups.some(group => group.name)
@@ -433,9 +413,6 @@ export default {
     })
     bus.$on('config-update', () => {
       this.readConfig()
-    })
-    bus.$on('package-error', (data) => {
-      this.packageError = data
     })
     // The orchestrator watches USB, the window and the settings itself
     startDevice()
@@ -772,13 +749,6 @@ export default {
       if (!(await this.confirmAction(`Delete the group "${group.name}" and its ${count} ${count === 1 ? 'track' : 'tracks'} from the disc? This cannot be undone.`, 'Delete'))) return
       await this.deleteTracksKeepingGroups(nos, `Deleting "${group.name}"`, { count, group: group.name, tracks: nos.map(no => no + 1).join(', ') }, expectedDisc)
     },
-    showRenameModal: function (trackNo, title) {
-      if (discLocked()) return
-      this.renameTrackName = title
-      this.renameTrackId = trackNo
-      this.renameTrackDisc = device.state.disc
-      this.$refs['rename-track'].show()
-    },
     renameTrack: function () {
       const no = parseInt(this.renameTrackId, 10)
       const title = this.renameTrackName
@@ -786,10 +756,6 @@ export default {
         log: { type: 'rename', details: { track: no + 1, title } },
         options: { expectedDisc: this.renameTrackDisc, patch: (disc, stored) => renamedTrack(disc, no, stored || title.trim() || ' ') }
       })
-    },
-    showRenameDiscModal: function () {
-      if (discLocked()) return
-      this.$refs['rename-disc'].show()
     },
     showMoveTrackModal: function (trackNo) {
       if (discLocked()) return
@@ -875,14 +841,6 @@ export default {
     runAction: function (action, trackNo = 0) {
       return device.run(action, engine => engine.runAction(action, trackNo), { kind: 'control', guard: false, reread: false })
         .catch(error => console.warn('Playback ' + action + ' failed:', errorText(error)))
-    },
-    IsJsonString: function (str) {
-      try {
-        JSON.parse(str)
-      } catch (e) {
-        return false
-      }
-      return true
     },
     downloadTracks: async function () {
       if (this.selected.length < 1) return
@@ -974,16 +932,13 @@ export default {
       }, { factoryMode: this.factoryDownload }), { kind: 'download', expectedDisc: this.expectedDisc })
       return resolvedFile || downloadFile
     },
-    showHelp: function () {
-      bus.$emit('show-troubleshooter')
-    },
     // Downloading works on the MZ-RH1/M200 and Hi-MD, and on other Sony/Aiwa
     // portables when factory-mode downloads are switched on
     updateDownloadable: function () {
       const name = this.connectedName
       this.download = /MZ-RH1|MZ-M200/i.test(name) || this.mode === 'himd' ||
-        (this.factoryDownload && this.mode === 'md' && this.mdEngine === 'netmd-js' && /^(Sony|Aiwa)/i.test(name))
-      this.downloadOffered = !this.download && this.mode === 'md' && this.mdEngine === 'netmd-js' && needsServiceModeDownload(name)
+        (this.factoryDownload && this.mode === 'md' && /^(Sony|Aiwa)/i.test(name))
+      this.downloadOffered = !this.download && this.mode === 'md' && needsServiceModeDownload(name)
     },
     offerServiceModeDownload: function () {
       bus.$emit('show-settings', { tab: 'Experiments', notice: { kind: 'download', recorder: this.connectedName } })
@@ -1007,9 +962,6 @@ export default {
       }
       if (store.has('mode')) {
         this.mode = store.get('mode')
-      }
-      if (store.has('mdEngine')) {
-        this.mdEngine = store.get('mdEngine')
       }
     }
   }

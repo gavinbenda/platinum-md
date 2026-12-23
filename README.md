@@ -113,4 +113,9 @@ macOS and Linux. The Windows version is cross-compiled on Linux with `scripts/bu
 
 Run `npm test` for the encoder and transfer regression tests, `npm run lint`,
 and `npm run test:encoder:electron` for an Electron IPC smoke test (no device needed).
+
+With a NetMD recorder connected, `npm run test:hardware` drives the app against it. The tests write to the disc, so use one
+you don't mind changing. To check for gaps between tracks, `node test/gapless/make-test-album.js <folder>` writes a short
+continuous album to transfer.
+
 See [encoder provenance and update instructions](resources/atrac-encoder/README.md).

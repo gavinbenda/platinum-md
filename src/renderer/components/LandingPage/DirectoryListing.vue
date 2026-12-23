@@ -346,7 +346,6 @@ export default {
       editingValue: '',
       tempDirectory: null,
       mode: 'md',
-      mdEngine: 'netmd-js',
       himdPath: '',
       transferringIndex: -1,
       transferProgress: 0,
@@ -1382,9 +1381,6 @@ export default {
       }
       if (store.has('mode')) {
         this.mode = store.get('mode')
-      }
-      if (store.has('mdEngine')) {
-        this.mdEngine = store.get('mdEngine')
       }
       if (store.has('himdPath')) {
         this.himdPath = store.get('himdPath')
